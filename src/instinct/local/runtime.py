@@ -17,16 +17,18 @@ import json
 import math
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, Protocol
 
 from .._name import DISTRIBUTION
 from ..embed.pins import ModelPin, model_dir, verify
-from ..nemotron.client import SystemOneResponse
+from ..nemotron.client import SystemOneResponse, SystemOneUnavailable
 from .pins import CONFIG_META_KEY, default_models_dir
 
 _NONE_KEY: Final = "__none__"
+_MAX_PROTO_CACHE: Final = 4096
 
 
 class LocalRuntimeUnavailable(RuntimeError):
@@ -235,7 +237,7 @@ def load_local_runtime(
             self.max_guard_tokens: int = int(meta.get("max_guard_tokens", 1024))
 
             self.tokenizer = AutoTokenizer.from_pretrained(
-                str(checkpoint_dir), local_files_only=True
+                str(checkpoint_dir), local_files_only=True, trust_remote_code=False
             )
             if self.tokenizer.pad_token is None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -246,7 +248,9 @@ def load_local_runtime(
                 dtype = torch.float16
             else:
                 dtype = torch.float32
-            cfg = AutoConfig.from_pretrained(str(checkpoint_dir), local_files_only=True)
+            cfg = AutoConfig.from_pretrained(
+                str(checkpoint_dir), local_files_only=True, trust_remote_code=False
+            )
             with torch.device("meta"):
                 self.backbone = AutoModel.from_config(cfg)
             self._has_use_cache = "use_cache" in inspect.signature(self.backbone.forward).parameters
@@ -312,16 +316,20 @@ def load_local_runtime(
             del sd
             self.eval()
 
-            self._dyn_proto_cache: dict[str, Any] = {}
+            self._dyn_proto_cache: OrderedDict[str, Any] = OrderedDict()
             self._lock = threading.Lock()
 
         def _encode_options(self, items: list[tuple[str, str]], kind: str) -> list[Any]:
             missing: list[tuple[str, str, str]] = []
+            seen_missing: set[str] = set()
             ckeys: list[str] = []
             for k, desc in items:
                 ckey = f"{kind}:{k}:{desc[:220]}"
                 ckeys.append(ckey)
-                if ckey not in self._dyn_proto_cache:
+                if ckey in self._dyn_proto_cache:
+                    self._dyn_proto_cache.move_to_end(ckey)
+                elif ckey not in seen_missing:
+                    seen_missing.add(ckey)
                     missing.append((ckey, k, desc))
 
             if missing:
@@ -341,7 +349,10 @@ def load_local_runtime(
                     proj = self.tool_k(h) if kind == "tool" else self.skill_k(h)
                     vecs = F.normalize(proj, dim=-1)
                     for j, (ckey, _, _) in enumerate(missing[i : i + 64]):
-                        self._dyn_proto_cache[ckey] = vecs[j]
+                        self._dyn_proto_cache[ckey] = vecs[j].detach().clone()
+                        self._dyn_proto_cache.move_to_end(ckey)
+                        while len(self._dyn_proto_cache) > _MAX_PROTO_CACHE:
+                            self._dyn_proto_cache.popitem(last=False)
 
             return [self._dyn_proto_cache[c] for c in ckeys]
 
@@ -366,13 +377,17 @@ def load_local_runtime(
                             q_types[qname] = "needs_skill_noul"
                         else:
                             q_types[qname] = "needs_tool_noul"
+                    elif qlow == "skill":
+                        q_types[qname] = "skill"
+                    elif qlow == "tool":
+                        q_types[qname] = "tool"
+                    elif qlow == "route":
+                        q_types[qname] = "route"
                     elif ckeys >= {"allow", "block", "escalate"}:
                         q_types[qname] = "guard3"
                     elif "allow" in ckeys and ("block" in ckeys or "block_injection" in ckeys):
                         q_types[qname] = "guard2"
-                    elif qlow == "route" or (
-                        ckeys & {"small_9b", "large_27b", "edge_small", "pro_large"}
-                    ):
+                    elif ckeys & {"small_9b", "large_27b", "edge_small", "pro_large"}:
                         q_types[qname] = "route"
                     elif "skill" in qlow or "specialized skill" in ilow:
                         q_types[qname] = "skill"
@@ -444,8 +459,16 @@ def load_local_runtime(
                         }
                     elif qt == "route":
                         p = F.softmax(self.route_head(h)[0], dim=-1).cpu().tolist()
-                        s_key = "edge_small" if "edge_small" in crit else "small_9b"
-                        l_key = "pro_large" if "pro_large" in crit else "large_27b"
+                        opt_keys = [str(k) for k in crit]
+                        if "edge_small" in crit and "pro_large" in crit:
+                            s_key, l_key = "edge_small", "pro_large"
+                        elif "small_9b" in crit and "large_27b" in crit:
+                            s_key, l_key = "small_9b", "large_27b"
+                        elif len(opt_keys) == 2:
+                            s_key, l_key = opt_keys[0], opt_keys[1]
+                        else:
+                            s_key = "edge_small" if "edge_small" in crit else "small_9b"
+                            l_key = "pro_large" if "pro_large" in crit else "large_27b"
                         pm = {s_key: round(float(p[0]), 6), l_key: round(float(p[1]), 6)}
                         ch = l_key if float(p[1]) >= float(p[0]) else s_key
                         answers[qname] = {
@@ -513,14 +536,21 @@ def load_local_runtime(
 class LocalSystemOneClient:
     """In-process System One client backed by a verified pinned checkpoint.
 
-    Makes zero network calls: ``allow_remote`` is always ``False`` and
-    ``is_loopback_only`` is always ``True`` so Prometheus's shadow handshake
-    accepts it with no external HTTP server.
+    Makes zero network calls when constructed via :meth:`from_pin` (``is_loopback_only``
+    is ``True`` only for verified offline runtimes; injected engines fail closed with
+    ``is_loopback_only == False``, matching :class:`SystemOneClient`).
     """
 
-    def __init__(self, pin: ModelPin, engine: _LocalEngine) -> None:
+    def __init__(
+        self,
+        pin: ModelPin,
+        engine: _LocalEngine,
+        *,
+        _verified_offline: bool = False,
+    ) -> None:
         self._pin = pin
         self._engine = engine
+        self._verified_offline = bool(_verified_offline)
 
     @classmethod
     def from_pin(
@@ -531,7 +561,7 @@ class LocalSystemOneClient:
         device: str = "auto",
     ) -> LocalSystemOneClient:
         engine = load_local_runtime(pin, models_dir=models_dir, device=device)
-        return cls(pin, engine)
+        return cls(pin, engine, _verified_offline=True)
 
     @property
     def model(self) -> str:
@@ -551,14 +581,17 @@ class LocalSystemOneClient:
 
     @property
     def is_loopback_only(self) -> bool:
-        return True
+        return self._verified_offline
 
     def decide(
         self,
         state: Mapping[str, Any],
         questions: Mapping[str, Mapping[str, Any]],
     ) -> SystemOneResponse:
-        answers, input_tokens, latency_ms = self._engine.answer_systemone(state, questions)
+        try:
+            answers, input_tokens, latency_ms = self._engine.answer_systemone(state, questions)
+        except Exception as exc:
+            raise SystemOneUnavailable(f"local inference failed: {type(exc).__name__}") from None
         return SystemOneResponse(
             answers=answers,
             model=self._pin.model_id,

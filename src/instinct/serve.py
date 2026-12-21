@@ -177,6 +177,8 @@ def build_backends(
     """Assemble the configured loopback-only or in-process backends for :func:`serve_stdio`."""
     if local_model is not None and endpoint is not None:
         raise ValueError("cannot combine --local with --endpoint; choose one mode")
+    if local_model is not None and model is not None:
+        raise ValueError("cannot combine --local with --model; choose one mode")
     backends: list[Backend] = []
     if act_model_path is not None:
         raw = json.loads(act_model_path.read_text(encoding="utf-8"))

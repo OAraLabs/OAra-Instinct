@@ -34,6 +34,7 @@ from instinct.nemotron import (
     NemotronRouterBackend,
     NemotronSkillBackend,
     NemotronToolBackend,
+    SystemOneUnavailable,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,7 +121,9 @@ def test_missing_local_extra_raises_actionable_error(
         LocalSystemOneClient.from_pin(DECISION_0_6B, models_dir=tmp_path)
 
 
-def test_local_client_works_with_all_four_backends_and_advertises_loopback_only() -> None:
+def test_local_client_works_with_all_four_backends_and_fails_closed_for_injected_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _StubEngine:
         def answer_systemone(
             self, state: Any, questions: Mapping[str, Any]
@@ -145,7 +148,22 @@ def test_local_client_works_with_all_four_backends_and_advertises_loopback_only(
                     out[q] = {"type": "score", "score": 0.2}
             return out, 18, 4.2
 
-    client = LocalSystemOneClient(DECISION_0_6B, _StubEngine())
+    # Injected custom engine fails closed (omits "network" in hello), matching SystemOneClient.
+    injected = LocalSystemOneClient(DECISION_0_6B, _StubEngine())
+    assert injected.allow_remote is False
+    assert injected.is_loopback_only is False
+    assert injected.model == DECISION_0_6B.model_id
+
+    inj_out = io.StringIO()
+    assert (
+        serve.serve_stdio([NemotronSkillBackend(injected)], stdin=io.StringIO(""), stdout=inj_out)
+        == 0
+    )
+    assert "network" not in json.loads(inj_out.getvalue().strip())
+
+    # Verified offline client built via from_pin() advertises "network": "loopback-only".
+    monkeypatch.setattr(local_runtime, "load_local_runtime", lambda *_a, **_kw: _StubEngine())
+    client = LocalSystemOneClient.from_pin(DECISION_0_6B, models_dir=tmp_path)
     assert client.allow_remote is False
     assert client.is_loopback_only is True
     assert client.model == DECISION_0_6B.model_id
@@ -233,6 +251,10 @@ def test_serve_local_rejects_combining_with_endpoint_and_preserves_http_mode(
             local_model="0.6b",
             endpoint="http://127.0.0.1:8000/v1/systemone",
         )
+    with pytest.raises(ValueError, match="cannot combine --local with --endpoint"):
+        serve.main(["--local", "0.6b", "--endpoint", "http://127.0.0.1:8000/v1/systemone"])
+    with pytest.raises(ValueError, match="cannot combine --local with --model"):
+        serve.build_backends(local_model="0.6b", model="some-model")
 
     # Loopback HTTP mode remains unchanged when --local is not passed.
     http_backends = serve.build_backends(endpoint="http://127.0.0.1:8097/v1/systemone")
@@ -248,17 +270,11 @@ def test_serve_local_rejects_combining_with_endpoint_and_preserves_http_mode(
         ) -> tuple[dict[str, Mapping[str, Any]], int, float]:
             return {}, 1, 0.1
 
-    def _fake_from_pin(
-        cls: type[LocalSystemOneClient],
-        pin: Any,
-        *,
-        models_dir: Path | None = None,
-        device: str = "auto",
-    ) -> LocalSystemOneClient:
+    def _fake_load(pin: Any, models_dir: Path | None = None, *, device: str = "auto") -> Any:
         seen_pins.append((pin.repo, models_dir, device))
-        return cls(pin, _DummyEngine())
+        return _DummyEngine()
 
-    monkeypatch.setattr(LocalSystemOneClient, "from_pin", classmethod(_fake_from_pin))
+    monkeypatch.setattr(local_runtime, "load_local_runtime", _fake_load)
     local_backends = serve.build_backends(
         local_model="1.7b",
         models_dir=tmp_path,
@@ -268,6 +284,20 @@ def test_serve_local_rejects_combining_with_endpoint_and_preserves_http_mode(
     assert len(local_backends) == 3
     assert serve._backends_are_loopback_only(local_backends) is True
     assert seen_pins == [(DECISION_1_7B.repo, tmp_path, "cpu")]
+
+
+def test_local_client_wraps_engine_errors_in_systemone_unavailable() -> None:
+    class _BrokenEngine:
+        def answer_systemone(
+            self, state: Any, questions: Mapping[str, Any]
+        ) -> tuple[dict[str, Mapping[str, Any]], int, float]:
+            raise RuntimeError("sensitive prompt text should not leak")
+
+    client = LocalSystemOneClient(DECISION_0_6B, _BrokenEngine())
+    with pytest.raises(SystemOneUnavailable, match="RuntimeError") as exc:
+        client.decide({"user_request": "hi"}, {})
+    assert "sensitive prompt text" not in str(exc.value)
+    assert exc.value.__cause__ is None
 
 
 def test_cli_fetch_uses_pinned_fetch_and_refuses_unknown_model(
