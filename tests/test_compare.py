@@ -366,6 +366,7 @@ def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.M
         )
 
     monkeypatch.setattr(compare, "load", lambda name: build)
+    monkeypatch.setattr(compare, "sends_off_machine", lambda _name: False)
     out = tmp_path / "data" / "results" / "wp34b"
     assert (
         main(
@@ -385,6 +386,9 @@ def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.M
     assert len(seen) == 11  # the tune rows, once each
     result = json.loads((out / "tune" / "spy.v9.test.json").read_text())
     assert "test" not in result
+    assert result["privacy"]["filter"] == "pii-filter/1"
+    assert "site_terms_loaded" in result["privacy"]
+    assert "site_terms_sha256" in result["privacy"]
     assert result["tune"]["raw"]["all"]["n"] == 11
     assert "done_signal" in result
     confusion = result["tune"]["confusion"]
@@ -511,3 +515,72 @@ def test_non_bash_rows_are_those_where_bash_is_not_a_correct_answer() -> None:
     }
     right = {"a": True, "b": True, "c": True, "d": False}
     assert non_bash_accuracy(right, correct) == {"n": 2, "right": 1, "accuracy": 0.5}
+
+
+def test_every_registered_candidate_declares_sends_off_machine() -> None:
+    import importlib
+
+    from instinct.candidates import REGISTRY, sends_off_machine
+
+    for name, module_name in REGISTRY.items():
+        mod = importlib.import_module(f"instinct.candidates.{module_name}")
+        assert isinstance(getattr(mod, "SENDS_OFF_MACHINE", None), bool)
+        assert sends_off_machine(name) is mod.SENDS_OFF_MACHINE
+    assert sends_off_machine("jev") is True
+    assert sends_off_machine("clm") is True
+    assert sends_off_machine("stub") is False
+
+
+def test_compare_tune_only_fails_closed_for_hosted_and_offline_jev_does_not_require_terms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from instinct.candidates import Candidate, Context
+    from instinct.candidates.stub import FirstOption
+    from instinct.eval import compare
+
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    with pytest.raises(PrivacyTermsMissing):
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "jev",
+                "--tune-only",
+            ]
+        )
+
+    # Offline hosted replay does not require the site terms file.
+    def _offline_jev(ctx: Context) -> Candidate:
+        assert ctx.offline is True
+        return Candidate("jev", FirstOption(), meta={"criteria": "v1"})
+
+    monkeypatch.setattr(compare, "load", lambda _name: _offline_jev)
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "jev",
+                "--offline",
+                "--tune-only",
+            ]
+        )
+        == 0
+    )
+    tune_json = json.loads((out / "tune" / "jev.v1.json").read_text())
+    assert tune_json["privacy"]["site_terms_loaded"] is False
+    assert tune_json["privacy"]["site_terms_sha256"] is None

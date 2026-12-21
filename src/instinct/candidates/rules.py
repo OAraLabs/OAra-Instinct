@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Final
+
 from ..rules import NamedOption, RulesBackend
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = False
 
 
 def build(ctx: Context) -> Candidate:

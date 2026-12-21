@@ -53,7 +53,7 @@ from ..calibration import (
     ece,
     fit_calibrator,
 )
-from ..candidates import Candidate, Context, load
+from ..candidates import Candidate, Context, load, sends_off_machine
 from ..corpus.export import read_bundle
 from ..privacy import filter_rows
 from ..rules import TOOL_PREFIX, NamedOption, RulesBackend
@@ -567,7 +567,12 @@ def evaluate(candidate: Candidate, ctx: Context, digest: str) -> dict[str, Any]:
     return out
 
 
-def evaluate_tune(candidate: Candidate, ctx: Context) -> dict[str, Any]:
+def evaluate_tune(
+    candidate: Candidate,
+    ctx: Context,
+    *,
+    privacy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Tune rows only, for iterating on criteria: nothing from test is prepared or scored."""
     started = time.perf_counter()
     prepared = dict(candidate.prepare(list(ctx.tune))) if candidate.prepare else {}
@@ -594,6 +599,7 @@ def evaluate_tune(candidate: Candidate, ctx: Context) -> dict[str, Any]:
         "scored_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "meta": candidate.meta,
         "prepare": prepared,
+        "privacy": dict(privacy) if privacy is not None else {},
         "tune": {
             "raw": summarize(raw.scored),
             "per_tool": tools,
@@ -642,6 +648,15 @@ def render_tune(result: Mapping[str, Any]) -> str:
         f"Top-1 {_pct(t['top1'])}, macro {_pct(t['macro'])}, answered "
         f"{t['raw']['all']['answered']}/{t['raw']['all']['n']}.",
     ]
+    priv = result.get("privacy")
+    if isinstance(priv, Mapping) and "filter" in priv:
+        st_sha = priv.get("site_terms_sha256")
+        st_note = (
+            f"site terms loaded (`{st_sha[:12]}`)"
+            if priv.get("site_terms_loaded") and isinstance(st_sha, str)
+            else "site terms not loaded"
+        )
+        lines.append(f"Privacy filter `{priv['filter']}` ({st_note}).")
     cal = result.get("calibration")
     if cal:
         lines.append(
@@ -954,6 +969,7 @@ def rows_digest(header: Mapping[str, Any], items: Sequence[Item], stats: Mapping
             header["created_at"],
             header.get("format"),
             stats["filter"],
+            stats.get("site_terms_sha256"),
             [(i.row_id, i.label) for i in items],
         ],
     )
@@ -992,9 +1008,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .probe import done_signal_probe
 
-    hosted_candidates = frozenset({"jev", "clm"})
     candidate_names = [n.strip() for n in args.candidates.split(",") if n.strip()]
-    needs_site_terms = (not args.offline) and any(n in hosted_candidates for n in candidate_names)
+    needs_site_terms = (not args.offline) and any(sends_off_machine(n) for n in candidate_names)
 
     header, raw_rows = read_bundle(args.corpus)
     rows, privacy = filter_rows(raw_rows, require_terms=needs_site_terms)
@@ -1020,7 +1035,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tune_dir.mkdir(parents=True, exist_ok=True)
         for name in candidate_names:
             candidate = load(name)(ctx)
-            result = evaluate_tune(candidate, ctx)
+            result = evaluate_tune(candidate, ctx, privacy=privacy)
             tag = str(candidate.meta.get("criteria", "tune"))
             (tune_dir / f"{name}.{tag}.json").write_text(
                 json.dumps(result, indent=1, sort_keys=True, default=str) + "\n"

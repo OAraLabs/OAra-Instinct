@@ -67,6 +67,10 @@ class PrivacyTermsMissing(FileNotFoundError):
     """Required site-specific privacy terms file is missing for an off-machine send."""
 
 
+class PrivacyTermsInvalid(ValueError):
+    """Site-specific privacy terms file is malformed, unreadable, or has no patterns."""
+
+
 @dataclass(frozen=True, slots=True)
 class LoadedTerms:
     """Compiled optional site-specific terms and content-free provenance."""
@@ -81,10 +85,10 @@ _EMPTY_TERMS: Final = LoadedTerms(strong=None, weak=None, loaded=False, sha256=N
 _TERMS_CACHE: dict[tuple[Path, int, int], LoadedTerms] = {}
 
 
-def resolve_terms_path(terms_path: Path | None = None) -> Path:
+def resolve_terms_path(terms_path: Path | str | None = None) -> Path:
     """Resolve the site privacy terms file without relying on the working directory."""
     if terms_path is not None:
-        return terms_path.expanduser()
+        return Path(terms_path).expanduser()
     env_val = os.environ.get(TERMS_ENV, "").strip()
     if env_val:
         return Path(env_val).expanduser()
@@ -97,68 +101,107 @@ def _compile_section(entries: Sequence[str]) -> re.Pattern[str] | None:
         if entry.startswith("re:"):
             frag = entry[3:].strip()
             if frag:
+                try:
+                    re.compile(frag, re.IGNORECASE)
+                except re.error:
+                    raise PrivacyTermsInvalid("invalid regex in site privacy terms file") from None
                 fragments.append(f"(?:{frag})")
         else:
             fragments.append(rf"\b{re.escape(entry)}\b")
     if not fragments:
         return None
-    return re.compile("|".join(fragments), re.IGNORECASE)
+    try:
+        return re.compile("|".join(fragments), re.IGNORECASE)
+    except re.error:
+        raise PrivacyTermsInvalid("invalid regex in site privacy terms file") from None
+
+
+def _missing_error(path: Path) -> PrivacyTermsMissing:
+    return PrivacyTermsMissing(
+        f"site privacy terms file not found at {path}; "
+        f"set {TERMS_ENV} or create data/privacy_terms.txt before sending data off-machine"
+    )
 
 
 def load_site_terms(
-    terms_path: Path | None = None,
+    terms_path: Path | str | None = None,
     *,
     required: bool = False,
 ) -> LoadedTerms:
     """Load site-specific ``[strong]`` and ``[weak]`` patterns plus file SHA-256.
 
     When ``required=True`` and the resolved file does not exist, raises
-    :class:`PrivacyTermsMissing`. Never exposes the file's contents.
+    :class:`PrivacyTermsMissing`. Malformed regexes, non-UTF-8 bytes,
+    unrecognized section headers, or (under ``required=True``) files with
+    zero compiled patterns raise :class:`PrivacyTermsInvalid` without ever
+    exposing the file's contents.
     """
     path = resolve_terms_path(terms_path)
-    if not path.is_file():
+    try:
+        if not path.is_file():
+            if required:
+                raise _missing_error(path)
+            return _EMPTY_TERMS
+        resolved = path.resolve()
+        stat = resolved.stat()
+    except (FileNotFoundError, IsADirectoryError):
         if required:
-            raise PrivacyTermsMissing(
-                f"site privacy terms file not found at {path}; "
-                f"set {TERMS_ENV} or create data/privacy_terms.txt before sending data off-machine"
-            )
+            raise _missing_error(path) from None
         return _EMPTY_TERMS
 
-    resolved = path.resolve()
-    stat = resolved.stat()
     key = (resolved, stat.st_mtime_ns, stat.st_size)
     cached = _TERMS_CACHE.get(key)
     if cached is not None:
+        if required and cached.strong is None and cached.weak is None:
+            raise PrivacyTermsInvalid(f"site privacy terms file at {path} contains no patterns")
         return cached
 
-    raw_bytes = resolved.read_bytes()
+    try:
+        raw_bytes = resolved.read_bytes()
+    except (FileNotFoundError, IsADirectoryError):
+        if required:
+            raise _missing_error(path) from None
+        return _EMPTY_TERMS
+
     digest = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        decoded = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise PrivacyTermsInvalid("site privacy terms file is not valid UTF-8") from None
+
     strong_entries: list[str] = []
     weak_entries: list[str] = []
     section = "strong"
-    for raw in raw_bytes.decode("utf-8").splitlines():
+    for raw in decoded.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        low = line.lower()
-        if low == "[strong]":
-            section = "strong"
-            continue
-        if low == "[weak]":
-            section = "weak"
-            continue
+        if line.startswith("[") and line.endswith("]"):
+            low = line.lower()
+            if low == "[strong]":
+                section = "strong"
+                continue
+            if low == "[weak]":
+                section = "weak"
+                continue
+            raise PrivacyTermsInvalid("unrecognized section header in site privacy terms file")
         if section == "weak":
             weak_entries.append(line)
         else:
             strong_entries.append(line)
 
+    strong_pat = _compile_section(strong_entries)
+    weak_pat = _compile_section(weak_entries)
+    has_patterns = strong_pat is not None or weak_pat is not None
     compiled = LoadedTerms(
-        strong=_compile_section(strong_entries),
-        weak=_compile_section(weak_entries),
-        loaded=True,
+        strong=strong_pat,
+        weak=weak_pat,
+        loaded=has_patterns,
         sha256=digest,
     )
     _TERMS_CACHE[key] = compiled
+    if required and not has_patterns:
+        raise PrivacyTermsInvalid(f"site privacy terms file at {path} contains no patterns")
     return compiled
 
 

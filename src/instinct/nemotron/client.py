@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from ..privacy import require_site_terms, site_terms_metadata
+from ..privacy import require_site_terms, screen, site_terms_metadata
 
 DEFAULT_LOCAL_ENDPOINT: Final = "http://127.0.0.1:8000/v1/systemone"
 OPENROUTER_DECISIONS_ENDPOINT: Final = "https://openrouter.ai/api/alpha/decisions"
@@ -54,6 +54,26 @@ class SystemOneConfigError(SystemOneError):
 
 class SystemOneUnavailable(SystemOneError):
     """Endpoint timed out, errored, or returned a malformed reply."""
+
+
+class SystemOnePrivacyError(SystemOneError):
+    """Refused to send unscreened or sensitive state to a remote endpoint."""
+
+
+def _assert_remote_state_screened(obj: Any, *, terms_path: Path | None) -> None:
+    """Defense-in-depth check: every string in a remote state must pass ``screen()``."""
+    if isinstance(obj, str):
+        screened = screen(obj, terms_path=terms_path, require_terms=True)
+        if not screened.keep or screened.text != obj:
+            raise SystemOnePrivacyError("refused remote send: state failed privacy screening")
+        return
+    if isinstance(obj, Mapping):
+        for value in obj.values():
+            _assert_remote_state_screened(value, terms_path=terms_path)
+        return
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        for item in obj:
+            _assert_remote_state_screened(item, terms_path=terms_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +315,14 @@ class SystemOneClient:
         )
 
     @property
+    def allow_remote(self) -> bool:
+        return self._allow_remote
+
+    @property
+    def terms_path(self) -> Path | None:
+        return self._terms_path
+
+    @property
     def site_terms_loaded(self) -> bool:
         return self._site_terms_loaded
 
@@ -319,6 +347,7 @@ class SystemOneClient:
             terms_meta = require_site_terms(self._terms_path)
             self._site_terms_loaded = bool(terms_meta["site_terms_loaded"])
             self._site_terms_sha256 = terms_meta["site_terms_sha256"]
+            _assert_remote_state_screened(state, terms_path=self._terms_path)
         payload: dict[str, Any] = {
             "model": self._model,
             "state": dict(state),

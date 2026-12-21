@@ -10,10 +10,13 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
+from typing import Final
 
 from ..rules import TOOL_PREFIX
 from ..types import ABSTAIN, ModelId
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = False
 
 #: The WP-3.4 run that trained configuration A.
 WP34_RESULTS = "results/wp34-20260926T033330Z.json"

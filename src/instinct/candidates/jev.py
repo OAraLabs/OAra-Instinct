@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from ..eval.harness import Item
 from ..jev.backend import JevBackend
@@ -20,6 +20,8 @@ from ..jev.criteria import VERSIONS
 from ..privacy import require_site_terms, site_terms_metadata
 from ..types import DecisionRequest
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = True
 
 
 def build(ctx: Context) -> Candidate:

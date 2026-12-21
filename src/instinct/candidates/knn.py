@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Final
 
 from ..eval.harness import Item
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = False
 
 
 def build(ctx: Context) -> Candidate:

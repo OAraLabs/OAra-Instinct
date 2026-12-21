@@ -55,6 +55,8 @@ from ..privacy import require_site_terms, site_terms_metadata
 from ..types import Answer
 from .base import Candidate, Context
 
+SENDS_OFF_MACHINE: Final[bool] = True
+
 SERVE_PATH: Final = "/v1/systemone"
 SERVE_MODEL: Final = "clm-latest"
 STATE_TOKEN_LIMIT: Final = 2048
@@ -306,8 +308,8 @@ class _NullDecider:
 
 
 def build(ctx: Context) -> Candidate:
-    trimmer = qwen_trimmer(ctx.data_dir / "models")
     terms_meta = site_terms_metadata() if ctx.offline else require_site_terms()
+    trimmer = qwen_trimmer(ctx.data_dir / "models")
     url = None if ctx.offline else ctx.setting("clm", "url", "http://127.0.0.1:8700")
     client = ClmClient(url, ctx.data_dir / "clm", trimmer, api_key=os.environ.get("CLM_API_KEY"))
     criteria = VERSIONS[ctx.setting("clm", "criteria", "v1")]

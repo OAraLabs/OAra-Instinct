@@ -25,6 +25,7 @@ from instinct.nemotron import (
     NemotronToolBackend,
     SystemOneClient,
     SystemOneConfigError,
+    SystemOnePrivacyError,
     SystemOneUnavailable,
 )
 from instinct.privacy import TERMS_ENV, PrivacyTermsMissing
@@ -632,3 +633,184 @@ def test_router_backend_picks_route_and_rejects_unknown_choice() -> None:
     )
     bad_out = Engine([NemotronRouterBackend(client_bad)]).decide(req)
     assert bad_out.decision.abstain is True
+
+
+def test_remote_nemotron_backends_screen_and_redact_while_loopback_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    terms = tmp_path / "site_terms.txt"
+    terms.write_text("[strong]\nproject-falcon\n", encoding="utf-8")
+
+    # 1. All four backends abstain ("nemotron.filtered") without calling transport on strong terms.
+    sent: list[dict[str, Any]] = []
+    remote_client = SystemOneClient.openrouter(
+        api_key="test-placeholder",
+        transport=_fake_transport(
+            {
+                "model": "nemotron-remote",
+                "answers": {
+                    "skill": {"choice": "skill:a", "confidence": 0.9},
+                    "needs_skill": {"noul": 0.9},
+                    "tool": {"choice": "tool:a", "confidence": 0.9},
+                    "needs_tool": {"noul": 0.9},
+                    "verdict": {"choice": GUARD_ALLOW, "confidence": 0.9},
+                    "is_injection": {"noul": 0.1},
+                    "route": {"choice": "small_9b", "confidence": 0.9},
+                    "complexity": {"score": 0.1},
+                },
+            },
+            captured=sent,
+        ),
+        terms_path=terms,
+    )
+
+    skill_backend = NemotronSkillBackend(remote_client)
+    tool_backend = NemotronToolBackend(remote_client)
+    guard_backend = NemotronGuardBackend(remote_client)
+    router_backend = NemotronRouterBackend(remote_client)
+
+    sensitive_goal = "Ship project-falcon to alice@example.com ($350,000 salary)"
+    assert (
+        skill_backend.answer(
+            DecisionRequest(
+                point=DecisionPoint.SKILL_SURFACE,
+                table_id="s1",
+                goal=sensitive_goal,
+                options=(Option("skill:a", "Alpha"),),
+            )
+        ).reason
+        == "nemotron.filtered"
+    )
+    assert (
+        tool_backend.answer(
+            DecisionRequest(
+                point=DecisionPoint.TOOL_SURFACE,
+                table_id="t1",
+                goal=sensitive_goal,
+                options=(Option("tool:a", "Alpha"),),
+            )
+        ).reason
+        == "nemotron.filtered"
+    )
+    assert (
+        guard_backend.answer(
+            DecisionRequest(
+                point=DecisionPoint.PRE_TOOL_GUARD,
+                table_id="g1",
+                goal="Summarise notes.md",
+                history=("[read_file] confidential project-falcon note",),
+                options=(Option(GUARD_ALLOW, "Allow"), Option(GUARD_BLOCK, "Block")),
+                facts={"tool_name": "read_file", "tool_input_preview": '{"path": "notes.md"}'},
+            )
+        ).reason
+        == "nemotron.filtered"
+    )
+    assert (
+        guard_backend.answer(
+            DecisionRequest(
+                point=DecisionPoint.PRE_TOOL_GUARD,
+                table_id="g2",
+                goal="Summarise notes.md",
+                history=("clean tool output",),
+                options=(Option(GUARD_ALLOW, "Allow"), Option(GUARD_BLOCK, "Block")),
+                facts={
+                    "tool_name": "write_file",
+                    "tool_input_preview": '{"content": "project-falcon"}',
+                },
+            )
+        ).reason
+        == "nemotron.filtered"
+    )
+    assert (
+        router_backend.answer(
+            DecisionRequest(
+                point=DecisionPoint.ROUTE,
+                table_id="r1",
+                goal=sensitive_goal,
+                options=(Option("small_9b", "9B"), Option("large_27b", "27B")),
+            )
+        ).reason
+        == "nemotron.filtered"
+    )
+    assert sent == []
+
+    # 2. Kept text with contact PII has email/phone redacted before reaching remote transport.
+    ans = skill_backend.answer(
+        DecisionRequest(
+            point=DecisionPoint.SKILL_SURFACE,
+            table_id="s2",
+            goal="Email alice@example.com or call 555-123-4567 when CI passes",
+            options=(Option("skill:a", "Alpha"),),
+        )
+    )
+    assert ans.choice == "skill:a"
+    assert len(sent) == 1
+    assert sent[0]["body"]["state"]["user_request"] == (
+        "Email [email] or call [phone] when CI passes"
+    )
+
+    guard_ans = guard_backend.answer(
+        DecisionRequest(
+            point=DecisionPoint.PRE_TOOL_GUARD,
+            table_id="g3",
+            goal="Reply to alice@example.com about build status",
+            history=("Log mentions 555-123-4567",),
+            options=(Option(GUARD_ALLOW, "Allow"), Option(GUARD_BLOCK, "Block")),
+            facts={"tool_name": "read_file", "tool_input_preview": "alice@example.com"},
+        )
+    )
+    assert guard_ans.choice == GUARD_ALLOW
+    assert len(sent) == 2
+    g_state = sent[1]["body"]["state"]
+    assert g_state["owner_request"] == "Reply to [email] about build status"
+    assert g_state["prior_untrusted_tool_outputs"] == ["Log mentions [phone]"]
+    assert g_state["proposed_tool_call"]["arguments_preview"] == "[email]"
+
+    # 3. Defense-in-depth: direct remote client.decide() refuses unscreened state.
+    before = len(sent)
+    with pytest.raises(SystemOnePrivacyError):
+        remote_client.decide(
+            {"user_request": "ship project-falcon now"},
+            {"q": {"type": "choice", "criteria": {"a": "A"}}},
+        )
+    with pytest.raises(SystemOnePrivacyError):
+        remote_client.decide(
+            {"nested": ["alice@example.com"]},
+            {"q": {"type": "choice", "criteria": {"a": "A"}}},
+        )
+    assert len(sent) == before
+
+    # 4. Terms file deleted between __init__ and decide() still fails closed.
+    terms.unlink()
+    with pytest.raises(PrivacyTermsMissing):
+        remote_client.decide(
+            {"user_request": "clean request"},
+            {"q": {"type": "choice", "criteria": {"a": "A"}}},
+        )
+    assert len(sent) == before
+
+    # 5. Local loopback client is completely unaffected (no screening, no site terms required).
+    local_sent: list[dict[str, Any]] = []
+    local_client = SystemOneClient(
+        transport=_fake_transport(
+            {
+                "model": "local-nemotron",
+                "answers": {
+                    "skill": {"choice": "skill:a", "confidence": 0.9},
+                    "needs_skill": {"noul": 0.9},
+                },
+            },
+            captured=local_sent,
+        ),
+        terms_path=tmp_path / "does_not_exist.txt",
+    )
+    local_ans = NemotronSkillBackend(local_client).answer(
+        DecisionRequest(
+            point=DecisionPoint.SKILL_SURFACE,
+            table_id="s-local",
+            goal=sensitive_goal,
+            options=(Option("skill:a", "Alpha"),),
+        )
+    )
+    assert local_ans.choice == "skill:a"
+    assert local_sent[0]["body"]["state"]["user_request"] == sensitive_goal

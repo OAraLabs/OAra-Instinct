@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Final
 
 from ..eval.baselines import Constant
 from ..types import ABSTAIN
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = False
 
 
 def build(ctx: Context) -> Candidate:

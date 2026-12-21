@@ -6,9 +6,13 @@ meant to be good; it shows the path a real adapter takes into the report.
 
 from __future__ import annotations
 
+from typing import Final
+
 from .._name import PACKAGE
 from ..types import Answer, DecisionPoint, DecisionRequest, ModelId
 from .base import Candidate, Context
+
+SENDS_OFF_MACHINE: Final[bool] = False
 
 
 class FirstOption:
