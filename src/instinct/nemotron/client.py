@@ -25,7 +25,10 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
+
+from ..privacy import require_site_terms, site_terms_metadata
 
 DEFAULT_LOCAL_ENDPOINT: Final = "http://127.0.0.1:8000/v1/systemone"
 OPENROUTER_DECISIONS_ENDPOINT: Final = "https://openrouter.ai/api/alpha/decisions"
@@ -209,6 +212,7 @@ class SystemOneClient:
         openrouter_provider: Mapping[str, Any] | None = None,
         attention_layout: str | None = None,
         transport: Transport | None = None,
+        terms_path: Path | None = None,
     ) -> None:
         if not endpoint:
             raise SystemOneConfigError("endpoint must be non-empty")
@@ -221,6 +225,12 @@ class SystemOneClient:
                 )
         if timeout_s <= 0:
             raise SystemOneConfigError("timeout_s must be positive")
+        self._terms_path = terms_path
+        terms_meta = (
+            require_site_terms(terms_path) if allow_remote else site_terms_metadata(terms_path)
+        )
+        self._site_terms_loaded: bool = bool(terms_meta["site_terms_loaded"])
+        self._site_terms_sha256: str | None = terms_meta["site_terms_sha256"]
         self._endpoint = endpoint
         self._allow_remote = bool(allow_remote)
         self._connect_url = endpoint if allow_remote else (pinned_url or endpoint)
@@ -243,6 +253,7 @@ class SystemOneClient:
         api_key: str | None = None,
         timeout_s: float = 15.0,
         transport: Transport | None = None,
+        terms_path: Path | None = None,
     ) -> SystemOneClient:
         """Build a client pinned to OpenRouter Decisions API with ``data_collection: deny``."""
         resolved_key = api_key if api_key is not None else os.environ.get(OPENROUTER_KEY_ENV)
@@ -256,6 +267,7 @@ class SystemOneClient:
             allow_remote=True,
             openrouter_provider=OPENROUTER_PROVIDER,
             transport=transport,
+            terms_path=terms_path,
         )
 
     def __repr__(self) -> str:
@@ -282,12 +294,31 @@ class SystemOneClient:
             and _parse_loopback_url(self._connect_url) is not None
         )
 
+    @property
+    def site_terms_loaded(self) -> bool:
+        return self._site_terms_loaded
+
+    @property
+    def site_terms_sha256(self) -> str | None:
+        return self._site_terms_sha256
+
+    def site_terms_metadata(self) -> dict[str, Any]:
+        """Content-free site-terms provenance recorded for hosted runs."""
+        return {
+            "site_terms_loaded": self._site_terms_loaded,
+            "site_terms_sha256": self._site_terms_sha256,
+        }
+
     def decide(
         self,
         state: Mapping[str, Any],
         questions: Mapping[str, Mapping[str, Any]],
     ) -> SystemOneResponse:
         """Send one state + questions request and parse the ``answers`` mapping."""
+        if self._allow_remote:
+            terms_meta = require_site_terms(self._terms_path)
+            self._site_terms_loaded = bool(terms_meta["site_terms_loaded"])
+            self._site_terms_sha256 = terms_meta["site_terms_sha256"]
         payload: dict[str, Any] = {
             "model": self._model,
             "state": dict(state),

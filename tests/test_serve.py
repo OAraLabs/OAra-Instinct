@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -214,12 +215,15 @@ def test_serve_stdio_survives_invalid_utf8_on_stdin() -> None:
     assert "decision" in lines[2]
 
 
-def test_serve_hello_fails_closed_on_network_posture() -> None:
+def test_serve_hello_fails_closed_on_network_posture(tmp_path: Path) -> None:
     """N1 / F3: hello declares 'network': 'loopback-only' ONLY when every backend
     wraps a SystemOneClient built with allow_remote=False and the built-in loopback
     transport; remote, custom-transport, wrapped, or empty backends omit 'network'."""
     from instinct.calibration import Calibrated, PlattCalibrator
     from instinct.nemotron.client import _urllib_transport
+
+    terms = tmp_path / "site_terms.txt"
+    terms.write_text("[strong]\nproject-falcon\n", encoding="utf-8")
 
     def _hello_for(backends: list[Any]) -> dict[str, Any]:
         out = io.StringIO()
@@ -237,6 +241,7 @@ def test_serve_hello_fails_closed_on_network_posture() -> None:
     remote_client = SystemOneClient.openrouter(
         api_key="test-placeholder",
         transport=lambda *_a, **_kw: (200, b'{"answers": {}}'),
+        terms_path=terms,
     )
     assert remote_client.is_loopback_only is False
     assert "network" not in _hello_for([NemotronSkillBackend(remote_client)])

@@ -17,19 +17,21 @@ from ..eval.harness import Item
 from ..jev.backend import JevBackend
 from ..jev.client import PINNED_MODEL, PROVIDER, SPEND_CAP_USD, JevClient, load_api_key
 from ..jev.criteria import VERSIONS
+from ..privacy import require_site_terms, site_terms_metadata
 from ..types import DecisionRequest
 from .base import Candidate, Context
 
 
 def build(ctx: Context) -> Candidate:
     criteria = VERSIONS[ctx.setting("jev", "criteria", "v1")]
+    terms_meta = site_terms_metadata() if ctx.offline else require_site_terms()
     key = None if ctx.offline else load_api_key(dotenv=Path(".env"))
     client = JevClient(
         key,
         ctx.data_dir / "jev",
         spend_cap_usd=float(ctx.setting("jev", "cap_usd", str(SPEND_CAP_USD))),
     )
-    backend = JevBackend(client, criteria)
+    backend = JevBackend(client, criteria, require_terms=not ctx.offline)
     workers = int(ctx.setting("jev", "workers", "4"))
 
     def prefetch(items: Sequence[Item]) -> Mapping[str, Any]:
@@ -40,10 +42,11 @@ def build(ctx: Context) -> Candidate:
                 ctx.log(f"jev: {done}/{total} sent, ${client.spent_usd:.4f} spent so far")
 
         if client.offline:
-            return {"offline": True}
+            return {"offline": True, **terms_meta}
         report = backend.prefetch([i.request for i in items], workers=workers, progress=progress)
         return {
             **asdict(report),
+            **terms_meta,
             "ledger": client.ledger,
             "provider_used": client.provider,
             "data_collection_fallback": client.data_collection_fallback,
@@ -73,5 +76,6 @@ def build(ctx: Context) -> Candidate:
             "tools": list(criteria.tool_names),
             "done_levels": list(criteria.done_levels),
             "native_abstain": "none: abstain comes only from the calibrated threshold",
+            **terms_meta,
         },
     )

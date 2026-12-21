@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
 
-from instinct.privacy import screen
+from instinct._name import PACKAGE
+from instinct.privacy import (
+    DEFAULT_TERMS_PATH,
+    TERMS_ENV,
+    PrivacyTermsMissing,
+    filter_rows,
+    resolve_terms_path,
+    screen,
+)
 
 
 @pytest.mark.parametrize(
@@ -58,6 +67,63 @@ def test_extra_terms_file_drops_matching_row(tmp_path: Path) -> None:
 
     kept_unrelated = screen("fix the failing test in README.md", terms_path=terms)
     assert kept_unrelated.keep
+
+
+def test_terms_path_resolves_from_env_or_repo_root_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert f"{PACKAGE.upper()}_PRIVACY_TERMS" == TERMS_ENV
+    monkeypatch.delenv(TERMS_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    # Default path stays anchored to repo root even when CWD changes.
+    assert resolve_terms_path() == DEFAULT_TERMS_PATH
+    assert resolve_terms_path().is_absolute()
+
+    custom = tmp_path / "custom_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(custom))
+    assert resolve_terms_path() == custom
+
+
+def test_require_terms_fails_closed_when_missing_and_records_sha256_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    with pytest.raises(PrivacyTermsMissing, match=TERMS_ENV):
+        screen("ordinary dev task", require_terms=True)
+
+    with pytest.raises(PrivacyTermsMissing, match=TERMS_ENV):
+        filter_rows([{"id": "1", "split": "test", "goal": "ordinary dev task"}], require_terms=True)
+
+    # Local-only (require_terms=False) still runs cleanly without the file.
+    kept, stats = filter_rows(
+        [{"id": "1", "split": "test", "goal": "ordinary dev task"}],
+        require_terms=False,
+    )
+    assert len(kept) == 1
+    assert stats["site_terms_loaded"] is False
+    assert stats["site_terms_sha256"] is None
+
+    # Once present, site terms load via env var and record sha256 (never contents).
+    terms = tmp_path / "site_terms.txt"
+    raw = "[strong]\nproject-orchid\n"
+    terms.write_text(raw, encoding="utf-8")
+    expected_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+
+    kept2, stats2 = filter_rows(
+        [
+            {"id": "1", "split": "test", "goal": "ordinary dev task"},
+            {"id": "2", "split": "test", "goal": "ship project-orchid now"},
+        ],
+        require_terms=True,
+    )
+    assert [r["id"] for r in kept2] == ["1"]
+    assert stats2["dropped"] == {"test": 1}
+    assert stats2["site_terms_loaded"] is True
+    assert stats2["site_terms_sha256"] == expected_sha
+    assert "project-orchid" not in str(stats2)
 
 
 @pytest.mark.parametrize(

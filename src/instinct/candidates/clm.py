@@ -51,6 +51,7 @@ from ..jev.client import (
     urllib_transport,
 )
 from ..jev.criteria import VERSIONS
+from ..privacy import require_site_terms, site_terms_metadata
 from ..types import Answer
 from .base import Candidate, Context
 
@@ -168,10 +169,17 @@ class ClmClient:
         api_key: str | None = None,
         transport: Transport = urllib_transport,
         timeout: float = 120.0,
+        terms_path: Path | None = None,
     ) -> None:
         if "data" not in Path(cache_dir).resolve().parts:
             raise ValueError(f"the CLM cache must live under data/, not {cache_dir}")
         self._url = None if base_url is None else base_url.rstrip("/") + SERVE_PATH
+        self._terms_path = terms_path
+        terms_meta = (
+            site_terms_metadata(terms_path) if self._url is None else require_site_terms(terms_path)
+        )
+        self._site_terms_loaded: bool = bool(terms_meta["site_terms_loaded"])
+        self._site_terms_sha256: str | None = terms_meta["site_terms_sha256"]
         self._cache_dir = Path(cache_dir)
         self._trim = trim
         self._key = api_key
@@ -193,6 +201,14 @@ class ClmClient:
     @property
     def spent_usd(self) -> float:
         return 0.0
+
+    @property
+    def site_terms_loaded(self) -> bool:
+        return self._site_terms_loaded
+
+    @property
+    def site_terms_sha256(self) -> str | None:
+        return self._site_terms_sha256
 
     def _path(self, criteria_key: str, digest: str) -> Path:
         version = (self._version or "unknown").replace("/", "_")
@@ -227,6 +243,7 @@ class ClmClient:
             return hit
         if self._url is None:
             raise JevNotCached(f"no cached CLM response for {criteria_key} (offline)")
+        require_site_terms(self._terms_path)
         trimmed, digest = self._prepare(payload)
         body = json.dumps({"model": SERVE_MODEL, **trimmed}, ensure_ascii=False).encode()
         headers = {"Content-Type": "application/json"}
@@ -264,7 +281,9 @@ def trim_report(
     items: Sequence[Item], trimmer: Trimmer, criteria_version: str = "v1"
 ) -> dict[str, int]:
     """How many requests the 2,048-token state limit would force a trim on. Counts only."""
-    backend = JevBackend(_NullDecider(), VERSIONS[criteria_version], name="clm")
+    backend = JevBackend(
+        _NullDecider(), VERSIONS[criteria_version], name="clm", require_terms=False
+    )
     sent = trimmed = 0
     for item in items:
         payload = backend.payload(item.request)
@@ -288,17 +307,18 @@ class _NullDecider:
 
 def build(ctx: Context) -> Candidate:
     trimmer = qwen_trimmer(ctx.data_dir / "models")
+    terms_meta = site_terms_metadata() if ctx.offline else require_site_terms()
     url = None if ctx.offline else ctx.setting("clm", "url", "http://127.0.0.1:8700")
     client = ClmClient(url, ctx.data_dir / "clm", trimmer, api_key=os.environ.get("CLM_API_KEY"))
     criteria = VERSIONS[ctx.setting("clm", "criteria", "v1")]
-    backend = JevBackend(client, criteria, name="clm")
+    backend = JevBackend(client, criteria, name="clm", require_terms=not ctx.offline)
 
     def prefetch(items: Sequence[Item]) -> Mapping[str, Any]:
         for item in items:
             payload = backend.payload(item.request)
             if not isinstance(payload, Answer):
                 client.decide(criteria.key, payload)
-        return {**trim_report(items, trimmer), "served": client.version}
+        return {**trim_report(items, trimmer), **terms_meta, "served": client.version}
 
     def latency(request: Any) -> float | None:
         result = backend.recorded(request)
@@ -324,5 +344,6 @@ def build(ctx: Context) -> Candidate:
                 "trajectories plus Endless-Terminals and LiteCoder-Terminal-SFT; those "
                 "datasets' own licences not checked"
             ),
+            **terms_meta,
         },
     )

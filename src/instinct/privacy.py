@@ -5,27 +5,26 @@ by default:
 
 - **drop** any row carrying sensitive personal, HR, or compensation details
   (titled personal names, professional degrees, compensation figures, HR terms,
-  plus any optional site-specific terms loaded from ``data/privacy_terms.txt``);
+  plus site-specific terms loaded from ``data/privacy_terms.txt``);
 - **redact** any email address or phone number left in rows that stay.
 
-A row is dropped when its text contains a strong sensitive term (e.g. titled
-names, degrees, compensation figures, HR/compensation terms, or a strong
-site-specific term). Ambiguous words that also have ordinary engineering
-meanings ("candidate", "client", "interview", "offer", "shortlist", plus any
-weak site-specific terms) drop a row only in combination: two of them, or one
-next to an email, phone number, or compensation figure.
+Path resolution is independent of the current working directory:
+1. explicit ``terms_path`` argument, if provided;
+2. the ``<PACKAGE>_PRIVACY_TERMS`` environment variable, if set and non-empty;
+3. ``<repo_root>/data/privacy_terms.txt`` relative to the package checkout.
 
-Optional site-specific terms live in the gitignored ``data/privacy_terms.txt``
-file (sections ``[strong]`` and ``[weak]``; plain terms match as whole words,
-lines prefixed with ``re:`` are compiled as case-insensitive regex fragments).
-
-It errs toward dropping. The result carries reason codes, never text, so
-callers can count without printing. Screen every field that holds user text
-before a row leaves the machine.
+**Fail-closed for off-machine sends.** Any path that sends rows or goals off
+the machine must pass ``require_terms=True`` (or call
+:func:`require_site_terms`), which raises :class:`PrivacyTermsMissing` if the
+site terms file does not exist. Local-only scoring may run with
+``require_terms=False``, and metadata always records ``site_terms_loaded`` and
+``site_terms_sha256`` (never the file's contents).
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -33,8 +32,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, TypeVar, cast
 
+from ._name import PACKAGE
+
 FILTER_VERSION: Final = "pii-filter/1"
-DEFAULT_TERMS_PATH: Final = Path("data/privacy_terms.txt")
+TERMS_ENV: Final[str] = f"{PACKAGE.upper()}_PRIVACY_TERMS"
+_REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+DEFAULT_TERMS_PATH: Final[Path] = _REPO_ROOT / "data" / "privacy_terms.txt"
 R = TypeVar("R", bound=Mapping[str, Any])
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -59,10 +62,33 @@ WEAK = re.compile(
     re.IGNORECASE,
 )
 
-_TERMS_CACHE: dict[
-    tuple[Path, int, int],
-    tuple[re.Pattern[str] | None, re.Pattern[str] | None],
-] = {}
+
+class PrivacyTermsMissing(FileNotFoundError):
+    """Required site-specific privacy terms file is missing for an off-machine send."""
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedTerms:
+    """Compiled optional site-specific terms and content-free provenance."""
+
+    strong: re.Pattern[str] | None
+    weak: re.Pattern[str] | None
+    loaded: bool
+    sha256: str | None
+
+
+_EMPTY_TERMS: Final = LoadedTerms(strong=None, weak=None, loaded=False, sha256=None)
+_TERMS_CACHE: dict[tuple[Path, int, int], LoadedTerms] = {}
+
+
+def resolve_terms_path(terms_path: Path | None = None) -> Path:
+    """Resolve the site privacy terms file without relying on the working directory."""
+    if terms_path is not None:
+        return terms_path.expanduser()
+    env_val = os.environ.get(TERMS_ENV, "").strip()
+    if env_val:
+        return Path(env_val).expanduser()
+    return DEFAULT_TERMS_PATH
 
 
 def _compile_section(entries: Sequence[str]) -> re.Pattern[str] | None:
@@ -79,16 +105,25 @@ def _compile_section(entries: Sequence[str]) -> re.Pattern[str] | None:
     return re.compile("|".join(fragments), re.IGNORECASE)
 
 
-def load_extra_terms(
+def load_site_terms(
     terms_path: Path | None = None,
-) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
-    """Load optional site-specific ``[strong]`` and ``[weak]`` patterns.
+    *,
+    required: bool = False,
+) -> LoadedTerms:
+    """Load site-specific ``[strong]`` and ``[weak]`` patterns plus file SHA-256.
 
-    Returns ``(None, None)`` when the file does not exist.
+    When ``required=True`` and the resolved file does not exist, raises
+    :class:`PrivacyTermsMissing`. Never exposes the file's contents.
     """
-    path = DEFAULT_TERMS_PATH if terms_path is None else terms_path
+    path = resolve_terms_path(terms_path)
     if not path.is_file():
-        return None, None
+        if required:
+            raise PrivacyTermsMissing(
+                f"site privacy terms file not found at {path}; "
+                f"set {TERMS_ENV} or create data/privacy_terms.txt before sending data off-machine"
+            )
+        return _EMPTY_TERMS
+
     resolved = path.resolve()
     stat = resolved.stat()
     key = (resolved, stat.st_mtime_ns, stat.st_size)
@@ -96,10 +131,12 @@ def load_extra_terms(
     if cached is not None:
         return cached
 
+    raw_bytes = resolved.read_bytes()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
     strong_entries: list[str] = []
     weak_entries: list[str] = []
     section = "strong"
-    for raw in resolved.read_text(encoding="utf-8").splitlines():
+    for raw in raw_bytes.decode("utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -115,9 +152,42 @@ def load_extra_terms(
         else:
             strong_entries.append(line)
 
-    compiled = (_compile_section(strong_entries), _compile_section(weak_entries))
+    compiled = LoadedTerms(
+        strong=_compile_section(strong_entries),
+        weak=_compile_section(weak_entries),
+        loaded=True,
+        sha256=digest,
+    )
     _TERMS_CACHE[key] = compiled
     return compiled
+
+
+def load_extra_terms(
+    terms_path: Path | None = None,
+    *,
+    required: bool = False,
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """Compatibility helper returning ``(strong_pattern, weak_pattern)``."""
+    terms = load_site_terms(terms_path, required=required)
+    return terms.strong, terms.weak
+
+
+def require_site_terms(terms_path: Path | None = None) -> dict[str, Any]:
+    """Require the site privacy terms file and return content-free metadata."""
+    terms = load_site_terms(terms_path, required=True)
+    return {
+        "site_terms_loaded": terms.loaded,
+        "site_terms_sha256": terms.sha256,
+    }
+
+
+def site_terms_metadata(terms_path: Path | None = None) -> dict[str, Any]:
+    """Return content-free site-terms provenance without failing if absent."""
+    terms = load_site_terms(terms_path, required=False)
+    return {
+        "site_terms_loaded": terms.loaded,
+        "site_terms_sha256": terms.sha256,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,10 +199,9 @@ class Screened:
     reasons: frozenset[str]
 
 
-def screen(text: str, *, terms_path: Path | None = None) -> Screened:
-    extra_strong, extra_weak = load_extra_terms(terms_path)
+def _screen_with_terms(text: str, terms: LoadedTerms) -> Screened:
     reasons: set[str] = set()
-    if STRONG.search(text) or (extra_strong is not None and extra_strong.search(text)):
+    if STRONG.search(text) or (terms.strong is not None and terms.strong.search(text)):
         reasons.add("sensitive_term")
     if TITLED_NAME.search(text):
         reasons.add("titled_name")
@@ -141,8 +210,8 @@ def screen(text: str, *, terms_path: Path | None = None) -> Screened:
     if COMP_FIGURE.search(text):
         reasons.add("comp_figure")
     weak = {m.group(0).lower().rstrip("s") for m in WEAK.finditer(text)}
-    if extra_weak is not None:
-        weak.update(m.group(0).lower().rstrip("s") for m in extra_weak.finditer(text))
+    if terms.weak is not None:
+        weak.update(m.group(0).lower().rstrip("s") for m in terms.weak.finditer(text))
     contact = bool(EMAIL.search(text) or PHONE.search(text))
     if len(weak) >= 2 or (weak and (contact or "comp_figure" in reasons)):
         reasons.add("sensitive_context")
@@ -152,21 +221,33 @@ def screen(text: str, *, terms_path: Path | None = None) -> Screened:
     return Screened(True, redacted, frozenset({"redacted"} if redacted != text else set()))
 
 
+def screen(
+    text: str,
+    *,
+    terms_path: Path | None = None,
+    require_terms: bool = False,
+) -> Screened:
+    terms = load_site_terms(terms_path, required=require_terms)
+    return _screen_with_terms(text, terms)
+
+
 def filter_rows(
     rows: Sequence[R],
     *,
     terms_path: Path | None = None,
+    require_terms: bool = False,
 ) -> tuple[list[R], dict[str, Any]]:
     """The rows whose goal the filter keeps, goals redacted, and counts by split.
 
     New dicts for the rows it keeps; the input rows are never changed. The
-    stats are counts only, never text.
+    stats are counts and site-terms provenance only, never text.
     """
+    terms = load_site_terms(terms_path, required=require_terms)
     kept: list[R] = []
     dropped: Counter[str] = Counter()
     redacted: Counter[str] = Counter()
     for row in rows:
-        screened = screen(str(row.get("goal") or ""), terms_path=terms_path)
+        screened = _screen_with_terms(str(row.get("goal") or ""), terms)
         if not screened.keep:
             dropped[str(row.get("split"))] += 1
             continue
@@ -174,4 +255,10 @@ def filter_rows(
             redacted[str(row.get("split"))] += 1
             row = cast(R, {**row, "goal": screened.text})
         kept.append(row)
-    return kept, {"dropped": dict(dropped), "redacted": dict(redacted), "filter": FILTER_VERSION}
+    return kept, {
+        "dropped": dict(dropped),
+        "redacted": dict(redacted),
+        "filter": FILTER_VERSION,
+        "site_terms_loaded": terms.loaded,
+        "site_terms_sha256": terms.sha256,
+    }

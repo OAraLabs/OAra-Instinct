@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,6 +27,7 @@ from instinct.nemotron import (
     SystemOneConfigError,
     SystemOneUnavailable,
 )
+from instinct.privacy import TERMS_ENV, PrivacyTermsMissing
 from instinct.types import ABSTAIN, DecisionPoint, DecisionRequest, Option
 
 
@@ -125,14 +128,24 @@ def test_client_accepts_loopback_ipv4_ipv6_and_localhost() -> None:
         assert client.endpoint == url
 
 
-def test_client_repr_never_leaks_api_key() -> None:
+def test_client_repr_never_leaks_api_key(tmp_path: Path) -> None:
+    terms = tmp_path / "site_terms.txt"
+    terms.write_text("[strong]\nproject-falcon\n", encoding="utf-8")
     secret = "fake-" + "token-" + "xyz987654321"
-    client = SystemOneClient.openrouter(api_key=secret, transport=_fake_transport({"answers": {}}))
+    client = SystemOneClient.openrouter(
+        api_key=secret,
+        transport=_fake_transport({"answers": {}}),
+        terms_path=terms,
+    )
     assert secret not in repr(client)
     assert "auth=set" in repr(client)
 
 
-def test_client_openrouter_sends_data_collection_deny() -> None:
+def test_client_openrouter_sends_data_collection_deny(tmp_path: Path) -> None:
+    terms = tmp_path / "site_terms.txt"
+    raw = "[strong]\nproject-falcon\n"
+    terms.write_text(raw, encoding="utf-8")
+    expected_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     seen: list[dict[str, Any]] = []
     client = SystemOneClient.openrouter(
         api_key="test-placeholder",
@@ -145,12 +158,50 @@ def test_client_openrouter_sends_data_collection_deny() -> None:
             },
             captured=seen,
         ),
+        terms_path=terms,
     )
     resp = client.decide({"request": "hi"}, {"q": {"type": "choice", "criteria": {"a": "A"}}})
     assert resp.model == "nvidia/nemotron-3.5-decision-8b-20261208"
     assert client.model == "nvidia/nemotron-3.5-decision-8b-20261208"
     assert resp.input_tokens == 120
     assert seen[0]["body"]["provider"] == {"allow_fallbacks": False, "data_collection": "deny"}
+    assert client.site_terms_loaded is True
+    assert client.site_terms_sha256 == expected_sha
+    assert client.site_terms_metadata() == {
+        "site_terms_loaded": True,
+        "site_terms_sha256": expected_sha,
+    }
+
+
+def test_remote_client_requires_site_terms_while_loopback_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+    seen: list[dict[str, Any]] = []
+
+    with pytest.raises(PrivacyTermsMissing):
+        SystemOneClient.openrouter(
+            api_key="test-placeholder",
+            transport=_fake_transport({"answers": {}}, captured=seen),
+        )
+    with pytest.raises(PrivacyTermsMissing):
+        SystemOneClient(
+            endpoint="https://example.invalid/v1/systemone",
+            allow_remote=True,
+            transport=_fake_transport({"answers": {}}, captured=seen),
+        )
+    assert seen == []
+
+    # Loopback local-only client keeps working without a site terms file.
+    local = SystemOneClient(
+        endpoint="http://127.0.0.1:8000/v1/systemone",
+        transport=_fake_transport({"answers": {"q": {"choice": "a", "confidence": 0.9}}}),
+    )
+    assert local.site_terms_loaded is False
+    assert local.site_terms_sha256 is None
+    resp = local.decide({"request": "hi"}, {"q": {"type": "choice", "criteria": {"a": "A"}}})
+    assert resp.answers["q"]["choice"] == "a"
 
 
 def test_client_attention_layout_override() -> None:

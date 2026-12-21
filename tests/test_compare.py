@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from instinct.candidates import REGISTRY, load
 from instinct.corpus.export import BUNDLE_FORMAT
 from instinct.eval.compare import coverage_curve, main, per_tool, top1_and_macro
 from instinct.eval.harness import Item, Scored
-from instinct.privacy import filter_rows
+from instinct.privacy import TERMS_ENV, PrivacyTermsMissing, filter_rows
 from instinct.types import DecisionPoint, DecisionRequest, Option
 
 CATALOG = [
@@ -237,17 +238,102 @@ def test_coverage_curve_answers_only_at_or_above_each_threshold() -> None:
     assert curve["0.9"] == {"answered": 1, "coverage": 0.25, "accuracy": 1.0}
 
 
-def test_filter_rows_drops_and_redacts_and_counts_only() -> None:
+def test_filter_rows_drops_and_redacts_and_counts_only(tmp_path: Path) -> None:
     rows = [
         _row("a", "test", ["bash"], "fine"),
         _row("b", "test", ["bash"], "review the offer letter"),
         _row("c", "val", ["bash"], "call 555-123-4567"),
     ]
-    kept, stats = filter_rows(rows)
+    missing = tmp_path / "no_terms.txt"
+    kept, stats = filter_rows(rows, terms_path=missing)
     assert [r["id"] for r in kept] == ["a", "c"]
     assert kept[1]["goal"] == "call [phone]"
     assert rows[2]["goal"] == "call 555-123-4567"  # the input rows aren't changed
-    assert stats == {"dropped": {"test": 1}, "redacted": {"val": 1}, "filter": "pii-filter/1"}
+    assert stats == {
+        "dropped": {"test": 1},
+        "redacted": {"val": 1},
+        "filter": "pii-filter/1",
+        "site_terms_loaded": False,
+        "site_terms_sha256": None,
+    }
+
+
+def test_compare_hosted_candidates_fail_closed_without_site_terms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    for hosted in ("jev", "clm"):
+        with pytest.raises(PrivacyTermsMissing):
+            main(
+                [
+                    "--corpus",
+                    str(bundle),
+                    "--data-dir",
+                    str(tmp_path / "data"),
+                    "--out-dir",
+                    str(out),
+                    "--candidates",
+                    hosted,
+                ]
+            )
+
+    # Local-only scoring is unaffected when site terms file is absent.
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "stub",
+            ]
+        )
+        == 0
+    )
+    report = json.loads((out / "report.json").read_text())
+    assert report["meta"]["privacy"]["site_terms_loaded"] is False
+    assert report["meta"]["privacy"]["site_terms_sha256"] is None
+
+
+def test_compare_records_site_terms_sha256_without_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    terms = tmp_path / "site_terms.txt"
+    raw = "[strong]\nproject-orchid\n"
+    terms.write_text(raw, encoding="utf-8")
+    expected_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "stub",
+            ]
+        )
+        == 0
+    )
+    report = json.loads((out / "report.json").read_text())
+    assert report["meta"]["privacy"]["site_terms_loaded"] is True
+    assert report["meta"]["privacy"]["site_terms_sha256"] == expected_sha
+    for path in out.rglob("*"):
+        if path.is_file():
+            assert "project-orchid" not in path.read_text()
 
 
 def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

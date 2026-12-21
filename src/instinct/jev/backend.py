@@ -26,10 +26,11 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from .._name import PACKAGE, VERSION
-from ..privacy import FILTER_VERSION, screen
+from ..privacy import FILTER_VERSION, require_site_terms, screen
 from ..render import SIZE_WORDS, call_text
 from ..rules import TOOL_PREFIX
 from ..types import Answer, DecisionPoint, DecisionRequest, ModelId
@@ -70,10 +71,20 @@ class PrefetchReport:
 class JevBackend:
     points = frozenset({DecisionPoint.TOOL_CHOICE})
 
-    def __init__(self, client: Decider, criteria: Criteria, *, name: str = "jev") -> None:
+    def __init__(
+        self,
+        client: Decider,
+        criteria: Criteria,
+        *,
+        name: str = "jev",
+        require_terms: bool = True,
+        terms_path: Path | None = None,
+    ) -> None:
         self._client = client
         self._criteria = criteria
         self._name = name
+        self._require_terms = require_terms
+        self._terms_path = terms_path
         spec = {
             "prior_shown": PRIOR_SHOWN,
             "size_words": SIZE_WORDS,
@@ -109,7 +120,11 @@ class JevBackend:
 
     def payload(self, request: DecisionRequest) -> dict[str, Any] | Answer:
         """The exact input for Jev, or the abstain that stands in for sending it."""
-        screened = screen(request.goal)
+        screened = screen(
+            request.goal,
+            terms_path=self._terms_path,
+            require_terms=self._require_terms,
+        )
         if not screened.keep:
             return Answer.abstain("jev.filtered")
         offered = self.offered(request)
@@ -167,6 +182,8 @@ class JevBackend:
         The first error stops the rest: no new call starts after it, and it
         is raised. Access, spend and version errors need a person.
         """
+        if self._require_terms:
+            require_site_terms(self._terms_path)
         spent_before = self._client.spent_usd
         filtered = skipped = cached = 0
         todo: dict[str, dict[str, Any]] = {}

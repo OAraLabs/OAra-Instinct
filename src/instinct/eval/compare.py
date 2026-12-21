@@ -698,15 +698,22 @@ def _ece(summary: Mapping[str, Any] | None) -> str:
 def render(report: Mapping[str, Any]) -> str:
     meta = report["meta"]
     cands: Mapping[str, Any] = report["candidates"]
+    priv = meta["privacy"]
+    st_sha = priv.get("site_terms_sha256")
+    st_note = (
+        f"site terms loaded (`{st_sha[:12]}`)"
+        if priv.get("site_terms_loaded") and isinstance(st_sha, str)
+        else "site terms not loaded"
+    )
     lines = [
         "## WP-3.4b comparison",
         "",
-        f"Rows after `{meta['privacy']['filter']}`: train {meta['rows']['train']}, "
+        f"Rows after `{priv['filter']}` ({st_note}): train {meta['rows']['train']}, "
         f"tune {meta['rows']['tune']}, test {meta['rows']['test']} "
         f"({meta['none_correct']['test']} none-correct). "
-        f"Labeled rows the filter dropped: {meta['privacy']['labeled_dropped']} "
-        f"(all rows: {meta['privacy']['dropped']}); goals redacted: "
-        f"{meta['privacy']['redacted']}. Rows digest `{meta['rows_digest'][:12]}`.",
+        f"Labeled rows the filter dropped: {priv['labeled_dropped']} "
+        f"(all rows: {priv['dropped']}); goals redacted: "
+        f"{priv['redacted']}. Rows digest `{meta['rows_digest'][:12]}`.",
         "",
         "### Test: tool choice",
         "",
@@ -985,8 +992,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .probe import done_signal_probe
 
+    hosted_candidates = frozenset({"jev", "clm"})
+    candidate_names = [n.strip() for n in args.candidates.split(",") if n.strip()]
+    needs_site_terms = (not args.offline) and any(n in hosted_candidates for n in candidate_names)
+
     header, raw_rows = read_bundle(args.corpus)
-    rows, privacy = filter_rows(raw_rows)
+    rows, privacy = filter_rows(raw_rows, require_terms=needs_site_terms)
     before = Counter(str(r["split"]) for r in raw_rows if r["labeled"])
     after = Counter(str(r["split"]) for r in rows if r["labeled"])
     privacy["labeled_dropped"] = {s: before[s] - after[s] for s in before if before[s] - after[s]}
@@ -1007,7 +1018,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.tune_only:
         tune_dir = args.out_dir / "tune"
         tune_dir.mkdir(parents=True, exist_ok=True)
-        for name in [n.strip() for n in args.candidates.split(",") if n.strip()]:
+        for name in candidate_names:
             candidate = load(name)(ctx)
             result = evaluate_tune(candidate, ctx)
             tag = str(candidate.meta.get("criteria", "tune"))
@@ -1018,7 +1029,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     cand_dir = args.out_dir / "candidates"
     cand_dir.mkdir(parents=True, exist_ok=True)
-    for name in [n.strip() for n in args.candidates.split(",") if n.strip()]:
+    for name in candidate_names:
         log(f"{name}: building")
         candidate = load(name)(ctx)
         result = evaluate(candidate, ctx, digest)
