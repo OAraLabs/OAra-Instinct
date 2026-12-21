@@ -26,7 +26,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from ..privacy import require_site_terms, screen, site_terms_metadata
 
@@ -86,6 +86,28 @@ class SystemOneResponse:
     input_tokens: int
     cost_usd: float
     latency_ms: float
+
+
+class SystemOneDecider(Protocol):
+    """Shared contract for loopback HTTP and in-process System One clients."""
+
+    @property
+    def model(self) -> str: ...
+
+    @property
+    def allow_remote(self) -> bool: ...
+
+    @property
+    def terms_path(self) -> Path | None: ...
+
+    @property
+    def is_loopback_only(self) -> bool: ...
+
+    def decide(
+        self,
+        state: Mapping[str, Any],
+        questions: Mapping[str, Mapping[str, Any]],
+    ) -> SystemOneResponse: ...
 
 
 def _parse_loopback_url(url: str) -> str | None:

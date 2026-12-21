@@ -22,6 +22,8 @@ It speaks Prometheus's `hooks/1.0` decision shape (`docs/contracts/hooks.md`, se
 
 ## Quickstart: Serving as a Prometheus Pillar (NDJSON)
 
+### Mode 1: Loopback HTTP server (zero-dependency core)
+
 Install the zero-dependency core package (once published on PyPI as `oara-instinct`, or from a local checkout):
 
 ```bash
@@ -38,7 +40,17 @@ uv run oara-instinct serve \
   --model OAraLabs/OAra-Instinct-1.7B
 ```
 
-`oara-instinct serve` (also runnable as `python -m instinct.serve`) speaks Prometheus's line-delimited JSON (`hooks/1.0`) protocol over `stdin`/`stdout`, emits a fail-closed `hello` handshake (advertising `"network": "loopback-only"` only when every backend is pinned to loopback), and handles `skill_surface`, `tool_surface`, `pre_tool_guard`, and `route` hooks. Point it at a local loopback `/v1/systemone` model server (such as `serve_oara_instinct.py` from Hugging Face or local vLLM).
+### Mode 2: Single-process local runtime (optional `[local]` extra)
+
+Run a pinned Apache-2.0 checkpoint directly in-process with no separate HTTP server. Checkpoints download and verify strictly through `embed/pins.py` (pinned repo, commit SHA, SHA-256, and exact byte size per file); `serve --local` verifies on disk and makes zero network calls:
+
+```bash
+pip install 'oara-instinct[local]'
+oara-instinct fetch 1.7b        # or 0.6b
+oara-instinct serve --local 1.7b
+```
+
+`oara-instinct serve` (also runnable as `python -m instinct.serve`) speaks Prometheus's line-delimited JSON (`hooks/1.0`) protocol over `stdin`/`stdout`, emits a fail-closed `hello` handshake (advertising `"network": "loopback-only"` only when every backend is pinned to loopback or in-process), and handles `skill_surface`, `tool_surface`, `pre_tool_guard`, and `route` hooks.
 
 ## Privacy & Repository Guards
 
@@ -59,8 +71,9 @@ git config core.hooksPath scripts/hooks
 | `src/*/types.py` | Decision interface: `DecisionRequest`, `Option`, `Answer`, `Decision`, `ModelId`, `ABSTAIN` |
 | `src/*/backend.py` | Adapter seam: `Backend` Protocol |
 | `src/*/engine.py` | Additive cascade, shadow runs, option validation, per-call latency, content-free recorders |
-| `src/*/cli.py` | Console entrypoint (`oara-instinct serve`, `--version`) |
-| `src/*/serve.py` | Loopback-only NDJSON `hooks/1.0` pillar server for Prometheus |
+| `src/*/cli.py` | Console entrypoint (`oara-instinct serve`, `fetch`, `--version`) |
+| `src/*/local/` | Optional `[local]` single-process runtime and pinned Apache-2.0 checkpoints (`0.6b`, `1.7b`) |
+| `src/*/serve.py` | Loopback-only / in-process NDJSON `hooks/1.0` pillar server for Prometheus |
 | `src/*/nemotron/` | Loopback `/v1/systemone` HTTP client (`client.py`) and `pre_tool_guard` / `skill_surface` / `tool_surface` / `route` backends (`backends.py`) |
 | `src/*/rules.py` | Deterministic `rules` backend (`NamedOption`, `DescriptionOverlap`) |
 | `src/*/act.py` | Calibrated `ActOrAbstain` ("no tool now") detector over daemon facts |

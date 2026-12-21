@@ -47,6 +47,14 @@ laya = [
     "torch>=2.4",
     "transformers>=5.0",
 ]
+# Single-process local inference runtime (no separate HTTP server needed).
+# Checkpoints load strictly through embed/pins.py (repo, revision, SHA-256).
+local = [
+    "safetensors>=0.4",
+    "tokenizers>=0.15",
+    "torch>=2.4",
+    "transformers>=5.0",
+]
 
 [dependency-groups]
 dev = [
