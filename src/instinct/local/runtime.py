@@ -319,6 +319,33 @@ def load_local_runtime(
             self._dyn_proto_cache: OrderedDict[str, Any] = OrderedDict()
             self._lock = threading.Lock()
 
+        def warmup(self) -> None:
+            """Run one tiny dummy forward pass so Metal/CUDA kernels compile before hello."""
+            with self._lock, torch.no_grad():
+                kw = {"use_cache": False} if self._has_use_cache else {}
+                for batch in (
+                    ["[TURN_START]\nwarmup"],
+                    ["[OPTION]\nwarmup: noop", "[OPTION]\nwarmup2: noop"],
+                ):
+                    toks = self.tokenizer(
+                        batch, padding=True, truncation=True, max_length=16, return_tensors="pt"
+                    ).to(self.device)
+                    out = self.backbone(
+                        input_ids=toks["input_ids"], attention_mask=toks["attention_mask"], **kw
+                    )
+                    h = self.pool(out.last_hidden_state, toks["attention_mask"]).float()
+                    _ = F.normalize(self.tool_q(h), dim=-1)
+                    _ = F.normalize(self.tool_k(h), dim=-1)
+                    _ = F.normalize(self.skill_q(h), dim=-1)
+                    _ = F.normalize(self.skill_k(h), dim=-1)
+                    _ = self.route_head(h)
+                    _ = self.guard_head(h)
+                    _ = self.guard3_head(h)
+                if self.device.type == "cuda":
+                    torch.cuda.synchronize()
+                elif self.device.type == "mps":
+                    torch.mps.synchronize()
+
         def _encode_options(self, items: list[tuple[str, str]], kind: str) -> list[Any]:
             missing: list[tuple[str, str, str]] = []
             seen_missing: set[str] = set()
@@ -561,6 +588,9 @@ class LocalSystemOneClient:
         device: str = "auto",
     ) -> LocalSystemOneClient:
         engine = load_local_runtime(pin, models_dir=models_dir, device=device)
+        warmup_fn = getattr(engine, "warmup", None)
+        if callable(warmup_fn):
+            warmup_fn()
         return cls(pin, engine, _verified_offline=True)
 
     @property

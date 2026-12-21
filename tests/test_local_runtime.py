@@ -300,6 +300,48 @@ def test_local_client_wraps_engine_errors_in_systemone_unavailable() -> None:
     assert exc.value.__cause__ is None
 
 
+def test_local_serve_warms_up_engine_before_emitting_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    class _WarmupTrackingEngine:
+        def warmup(self) -> None:
+            events.append("warmup")
+
+        def answer_systemone(
+            self, state: Any, questions: Mapping[str, Any]
+        ) -> tuple[dict[str, Mapping[str, Any]], int, float]:
+            events.append("decide")
+            return {}, 1, 0.1
+
+    class _TrackingStdout(io.StringIO):
+        def write(self, s: str) -> int:
+            if s.strip():
+                payload = json.loads(s)
+                if payload.get("hello") is True:
+                    events.append("hello")
+            return super().write(s)
+
+    monkeypatch.setattr(
+        local_runtime, "load_local_runtime", lambda *_a, **_kw: _WarmupTrackingEngine()
+    )
+    backends = serve.build_backends(
+        local_model="1.7b",
+        models_dir=tmp_path,
+        points=("skill_surface", "tool_surface", "pre_tool_guard"),
+    )
+    assert events == ["warmup"]
+
+    stdout = _TrackingStdout()
+    assert serve.serve_stdio(backends, stdin=io.StringIO(""), stdout=stdout) == 0
+    assert events == ["warmup", "hello"]
+    hello = json.loads(stdout.getvalue().strip())
+    assert hello["hello"] is True
+    assert hello["network"] == "loopback-only"
+    assert hello["points"] == ["pre_tool_guard", "skill_surface", "tool_surface"]
+
+
 def test_cli_fetch_uses_pinned_fetch_and_refuses_unknown_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
