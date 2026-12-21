@@ -23,6 +23,18 @@ def _distribution() -> str:
         dists = None
     if dists:
         return dists[0]
+    # Hatchling PEP 660 editable wheels omit top_level.txt and record only a
+    # .pth file, so packages_distributions() misses them; fall back to matching
+    # console_scripts/entry_points whose target module belongs to PACKAGE.
+    try:
+        for dist in metadata.distributions():
+            for ep in dist.entry_points:
+                if ep.module.partition(".")[0] == PACKAGE:
+                    name = dist.metadata.get("Name")
+                    if name:
+                        return name
+    except Exception:
+        pass
     return PACKAGE
 
 

@@ -65,12 +65,14 @@ def main(argv: list[str]) -> int:
 
     text = pyproject.read_text(encoding="utf-8")
     dist_old = str(meta["project"]["name"])
-    if dist_old == old:
-        dist_new = new
-    elif dist_old.endswith(f"-{old}"):
-        dist_new = dist_old[: -len(old)] + new.replace("_", "-")
+    old_dash = old.replace("_", "-")
+    new_dash = new.replace("_", "-")
+    if dist_old in {old, old_dash}:
+        dist_new = new_dash
+    elif dist_old.endswith(f"-{old_dash}"):
+        dist_new = dist_old[: -len(old_dash)] + new_dash
     else:
-        dist_new = new
+        dist_new = new_dash
     text, n = re.subn(
         rf'(?m)^(name\s*=\s*")({re.escape(dist_old)})(")',
         rf"\g<1>{dist_new}\g<3>",
@@ -87,12 +89,14 @@ def main(argv: list[str]) -> int:
     pyproject.write_text(text, encoding="utf-8")
     src_old.rename(src_new)
 
+    dist_word = re.compile(rf"\b{re.escape(dist_old)}\b")
     word = re.compile(rf"\b{re.escape(old)}\b")
     changed = 0
     for folder in ("tests", "scripts"):
         for path in sorted((ROOT / folder).rglob("*.py")):
             body = path.read_text(encoding="utf-8")
-            updated = word.sub(new, body)
+            updated = dist_word.sub(dist_new, body)
+            updated = word.sub(new, updated)
             if updated != body:
                 path.write_text(updated, encoding="utf-8")
                 changed += 1

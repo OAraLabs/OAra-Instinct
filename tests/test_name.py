@@ -63,6 +63,14 @@ def test_rename_script_moves_the_package_and_rewrites_every_mention(tmp_path: Pa
     )
     assert (copy / "src" / "renamed_pkg").is_dir()
     assert not (copy / "src" / PACKAGE).exists()
+    renamed_cfg = tomllib.loads((copy / "pyproject.toml").read_text(encoding="utf-8"))
+    new_dist = renamed_cfg["project"]["name"]
+    assert new_dist.endswith("-renamed-pkg") or new_dist == "renamed-pkg"
+    assert renamed_cfg["project"]["scripts"][new_dist] == "renamed_pkg.cli:main"
+    assert renamed_cfg["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
+        "src/renamed_pkg"
+    ]
+    assert f'"{new_dist}"' in (copy / "tests" / "test_cli.py").read_text(encoding="utf-8")
     old = re.compile(rf"\b{re.escape(PACKAGE)}\b")
     leftovers = [
         str(p.relative_to(copy))

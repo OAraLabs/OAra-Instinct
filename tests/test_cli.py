@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
-from instinct import cli, serve
-from instinct._name import DISTRIBUTION, VERSION
+from instinct import _name, cli, serve
+from instinct._name import DISTRIBUTION, PACKAGE, VERSION
+from instinct.nemotron import SystemOneConfigError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,19 +35,45 @@ def test_pyproject_packaging_metadata_and_zero_core_dependencies() -> None:
 
 def test_cli_help_version_and_unknown_command(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main([]) == 0
-    out = capsys.readouterr().out
-    assert "serve" in out
-
-    assert cli.main(["--help"]) == 0
     assert "serve" in capsys.readouterr().out
 
-    assert cli.main(["--version"]) == 0
-    ver = capsys.readouterr().out.strip()
-    assert ver == f"{DISTRIBUTION} {VERSION}"
+    for flag in ("-h", "--help"):
+        assert cli.main([flag]) == 0
+        assert "serve" in capsys.readouterr().out
+
+    for flag in ("-V", "--version"):
+        assert cli.main([flag]) == 0
+        ver = capsys.readouterr().out.strip()
+        assert ver == f"{DISTRIBUTION} {VERSION}"
+
+    with pytest.raises(SystemExit) as exc_help:
+        cli.main(["serve", "--help"])
+    assert exc_help.value.code == 0
+    assert "--endpoint" in capsys.readouterr().out
 
     assert cli.main(["bogus"]) == 2
-    err = capsys.readouterr().err
-    assert "unknown command" in err
+    assert "unknown command" in capsys.readouterr().err
+
+    with pytest.raises(SystemOneConfigError, match="non-loopback"):
+        cli.main(["serve", "--endpoint", "https://example.invalid/v1/systemone"])
+
+
+def test_editable_distribution_fallback_resolves_via_entry_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from importlib import metadata
+
+    class _FakeEP:
+        module = f"{PACKAGE}.cli"
+
+    class _FakeDist:
+        def __init__(self) -> None:
+            self.entry_points = (_FakeEP(),)
+            self.metadata = {"Name": "oara-instinct"}
+
+    monkeypatch.setattr(metadata, "packages_distributions", lambda: {})
+    monkeypatch.setattr(metadata, "distributions", lambda: [_FakeDist()])
+    assert _name._distribution() == "oara-instinct"
 
 
 def test_cli_serve_forwards_args_and_prog(monkeypatch: pytest.MonkeyPatch) -> None:
