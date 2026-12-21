@@ -24,10 +24,9 @@ It speaks Prometheus's `hooks/1.0` decision shape (`docs/contracts/hooks.md`, se
 
 ### Mode 1: Loopback HTTP server (zero-dependency core)
 
-Install the zero-dependency core package (once published on PyPI as `oara-instinct`, or from a local checkout):
+Install the zero-dependency core package from PyPI or a local checkout:
 
 ```bash
-# Once published on PyPI:
 pip install oara-instinct
 oara-instinct serve \
   --endpoint http://127.0.0.1:8097/v1/systemone \
@@ -93,6 +92,10 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```
+
+## Changelog
+
+See [CHANGELOG.md](https://github.com/OAraLabs/OAra-Instinct/blob/main/CHANGELOG.md) for release notes (including `0.2.0`: `oara-instinct` CLI, optional `[local]` single-process mode, and fail-closed privacy terms).
 
 ## License
 
