@@ -910,6 +910,12 @@ laya = [
     { name = "torch" },
     { name = "transformers" },
 ]
+local = [
+    { name = "safetensors" },
+    { name = "tokenizers" },
+    { name = "torch" },
+    { name = "transformers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -924,12 +930,16 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'laya'", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "extra == 'embed'", specifier = ">=1.18" },
     { name = "safetensors", marker = "extra == 'laya'", specifier = ">=0.4" },
+    { name = "safetensors", marker = "extra == 'local'", specifier = ">=0.4" },
     { name = "tokenizers", marker = "extra == 'embed'", specifier = ">=0.15" },
     { name = "tokenizers", marker = "extra == 'laya'", specifier = ">=0.15" },
+    { name = "tokenizers", marker = "extra == 'local'", specifier = ">=0.15" },
     { name = "torch", marker = "extra == 'laya'", specifier = ">=2.4" },
+    { name = "torch", marker = "extra == 'local'", specifier = ">=2.4" },
     { name = "transformers", marker = "extra == 'laya'", specifier = ">=5.0" },
+    { name = "transformers", marker = "extra == 'local'", specifier = ">=5.0" },
 ]
-provides-extras = ["embed", "laya"]
+provides-extras = ["embed", "laya", "local"]
 
 [package.metadata.requires-dev]
 dev = [

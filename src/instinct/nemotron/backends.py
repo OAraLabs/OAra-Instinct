@@ -25,7 +25,7 @@ from typing import Any, Final
 from .._name import PACKAGE, VERSION
 from ..privacy import screen
 from ..types import Answer, DecisionPoint, DecisionRequest, ModelId
-from .client import SystemOneClient, SystemOneError, SystemOnePrivacyError
+from .client import SystemOneDecider, SystemOneError, SystemOnePrivacyError
 
 #: Nemotron 3.5 Decision ``decision.json`` supports 256 codes per choice question.
 #: Reserving one code for the explicit ``none`` abstain option leaves 255 options.
@@ -108,7 +108,7 @@ def _prompt_digest(spec: Mapping[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()[:8]
 
 
-def _screen_remote_text(client: SystemOneClient, text: str) -> str | None:
+def _screen_remote_text(client: SystemOneDecider, text: str) -> str | None:
     """Screen text before any remote call; leave local loopback text untouched."""
     if not client.allow_remote:
         return text
@@ -125,7 +125,7 @@ class NemotronSkillBackend:
 
     def __init__(
         self,
-        client: SystemOneClient,
+        client: SystemOneDecider,
         *,
         name: str = "nemotron.skill",
         max_description_chars: int = 180,
@@ -235,7 +235,7 @@ class NemotronToolBackend:
 
     def __init__(
         self,
-        client: SystemOneClient,
+        client: SystemOneDecider,
         *,
         name: str = "nemotron.tool",
         max_description_chars: int = 180,
@@ -345,7 +345,7 @@ class NemotronGuardBackend:
 
     def __init__(
         self,
-        client: SystemOneClient,
+        client: SystemOneDecider,
         *,
         name: str = "nemotron.guard",
         max_history_items: int = 4,
@@ -483,7 +483,7 @@ class NemotronRouterBackend:
 
     def __init__(
         self,
-        client: SystemOneClient,
+        client: SystemOneDecider,
         *,
         name: str = "nemotron.router",
         max_goal_chars: int = 4000,

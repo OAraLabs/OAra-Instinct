@@ -29,6 +29,7 @@ from ._name import PACKAGE, VERSION
 from .act import ActOrAbstain
 from .backend import Backend
 from .engine import Engine
+from .local import LocalSystemOneClient, resolve_pin
 from .nemotron import (
     DEFAULT_LOCAL_ENDPOINT,
     DEFAULT_LOCAL_MODEL,
@@ -37,6 +38,7 @@ from .nemotron import (
     NemotronSkillBackend,
     NemotronToolBackend,
     SystemOneClient,
+    SystemOneDecider,
 )
 from .types import DecisionPoint, DecisionRequest, InvalidRequest
 
@@ -50,14 +52,17 @@ _LOOPBACK_BACKEND_TYPES = (
 
 def _backends_are_loopback_only(backends: Sequence[Backend]) -> bool:
     """True only when *backends* is non-empty and every backend wraps a verified
-    loopback-only :class:`SystemOneClient` built with ``allow_remote=False``.
-    Fails closed (returns False) for unknown, wrapped, or custom-transport backends."""
+    loopback-only :class:`SystemOneClient` (``allow_remote=False``) or an
+    in-process :class:`LocalSystemOneClient`. Fails closed (returns False) for
+    unknown, wrapped, or custom-transport backends."""
     if not backends:
         return False
     for backend in backends:
         if isinstance(backend, _LOOPBACK_BACKEND_TYPES):
             client = getattr(backend, "_client", None)
-            if isinstance(client, SystemOneClient) and client.is_loopback_only:
+            if isinstance(client, (SystemOneClient, LocalSystemOneClient)) and (
+                client.is_loopback_only
+            ):
                 continue
         return False
     return True
@@ -150,8 +155,11 @@ def serve_stdio(
 
 def build_backends(
     *,
-    endpoint: str = DEFAULT_LOCAL_ENDPOINT,
+    endpoint: str | None = None,
     model: str | None = None,
+    local_model: str | None = None,
+    models_dir: Path | None = None,
+    device: str = "auto",
     points: Sequence[str] = (
         DecisionPoint.SKILL_SURFACE.value,
         DecisionPoint.TOOL_SURFACE.value,
@@ -166,7 +174,11 @@ def build_backends(
     guard_injection_min: float | None = 0.5,
     act_model_path: Path | None = None,
 ) -> list[Backend]:
-    """Assemble the configured loopback-only backends for :func:`serve_stdio`."""
+    """Assemble the configured loopback-only or in-process backends for :func:`serve_stdio`."""
+    if local_model is not None and endpoint is not None:
+        raise ValueError("cannot combine --local with --endpoint; choose one mode")
+    if local_model is not None and model is not None:
+        raise ValueError("cannot combine --local with --model; choose one mode")
     backends: list[Backend] = []
     if act_model_path is not None:
         raw = json.loads(act_model_path.read_text(encoding="utf-8"))
@@ -180,13 +192,18 @@ def build_backends(
         DecisionPoint.ROUTE,
     }
     if nemotron_points:
-        client = SystemOneClient(
-            endpoint=endpoint,
-            model=model or DEFAULT_LOCAL_MODEL,
-            timeout_s=timeout_s,
-            allow_remote=False,
-            attention_layout=attention_layout,
-        )
+        client: SystemOneDecider
+        if local_model is not None:
+            pin = resolve_pin(local_model)
+            client = LocalSystemOneClient.from_pin(pin, models_dir=models_dir, device=device)
+        else:
+            client = SystemOneClient(
+                endpoint=endpoint if endpoint is not None else DEFAULT_LOCAL_ENDPOINT,
+                model=model or DEFAULT_LOCAL_MODEL,
+                timeout_s=timeout_s,
+                allow_remote=False,
+                attention_layout=attention_layout,
+            )
         if DecisionPoint.SKILL_SURFACE in nemotron_points:
             backends.append(
                 NemotronSkillBackend(
@@ -213,13 +230,37 @@ def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
     )
     parser.add_argument(
         "--endpoint",
-        default=DEFAULT_LOCAL_ENDPOINT,
-        help="Loopback System One HTTP endpoint URL (non-loopback endpoints are refused).",
+        default=None,
+        help=(
+            f"Loopback System One HTTP endpoint URL (default: {DEFAULT_LOCAL_ENDPOINT}; "
+            "non-loopback endpoints are refused)."
+        ),
     )
     parser.add_argument(
         "--model",
         default=None,
-        help="Model id sent to the System One endpoint.",
+        help="Model id sent to the System One HTTP endpoint.",
+    )
+    parser.add_argument(
+        "--local",
+        dest="local_model",
+        default=None,
+        help=(
+            "Run a pinned checkpoint in-process with no HTTP server (requires [local] extra; "
+            "values: 0.6b, 1.7b, or a pinned repo id). Cannot be combined with --endpoint."
+        ),
+    )
+    parser.add_argument(
+        "--models-dir",
+        type=Path,
+        default=None,
+        help="Cache directory holding fetched pinned checkpoints for --local.",
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=("auto", "cuda", "mps", "cpu"),
+        help="Compute device for --local in-process inference (default: auto).",
     )
     parser.add_argument(
         "--points",
@@ -273,6 +314,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
     backends = build_backends(
         endpoint=args.endpoint,
         model=args.model,
+        local_model=args.local_model,
+        models_dir=args.models_dir,
+        device=args.device,
         points=point_list,
         timeout_s=args.timeout,
         attention_layout=args.attention_layout,

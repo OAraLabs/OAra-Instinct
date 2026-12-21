@@ -31,18 +31,38 @@ def test_runtime_name_matches_wheel_package_and_console_script() -> None:
     assert scripts[_project_name()] == f"{PACKAGE}.cli:main"
 
 
+#: External upstream Hugging Face checkpoint identifiers pinned in local/pins.py
+#: (immutable upstream repo IDs and checkpoint config.json key; never renamed).
+_UPSTREAM_PIN_LITERALS = (
+    "OAraLabs/OAra-Instinct-0.6B",
+    "OAraLabs/OAra-Instinct-1.7B",
+    '"oara_instinct"',
+)
+
+
 def test_src_never_spells_the_package_or_distribution_name() -> None:
     patterns = [
         re.compile(re.escape(PACKAGE), re.IGNORECASE),
         re.compile(re.escape(_project_name()), re.IGNORECASE),
     ]
-    offenders = [
-        str(path.relative_to(ROOT))
-        for path in (ROOT / "src").rglob("*")
-        if path.is_file()
-        and path.suffix in {".py", ".pyi", ".toml", ".json", ".md", ".txt"}
-        and any(pat.search(path.read_text(encoding="utf-8")) for pat in patterns)
-    ]
+    pins_rel = Path("src") / PACKAGE / "local" / "pins.py"
+    offenders: list[str] = []
+    for path in (ROOT / "src").rglob("*"):
+        if not path.is_file() or path.suffix not in {
+            ".py",
+            ".pyi",
+            ".toml",
+            ".json",
+            ".md",
+            ".txt",
+        }:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path.relative_to(ROOT) == pins_rel:
+            for literal in _UPSTREAM_PIN_LITERALS:
+                text = text.replace(literal, "")
+        if any(pat.search(text) for pat in patterns):
+            offenders.append(str(path.relative_to(ROOT)))
     assert offenders == []
 
 

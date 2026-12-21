@@ -25,7 +25,9 @@ from typing import IO, Final
 
 ALLOWED_LICENSES: Final = frozenset({"apache-2.0", "mit"})
 MAX_TOTAL_BYTES: Final = 500 * 1024 * 1024
-HARD_CEILING_BYTES: Final = 2 * 1024 * 1024 * 1024
+# Covers up to the pinned 1.7B BF16/FP16 Safetensors checkpoint (~3.56 GB)
+# while still bounding any single pinned download.
+HARD_CEILING_BYTES: Final = 4 * 1024 * 1024 * 1024
 _CHUNK = 1 << 20
 
 Opener = Callable[[str], IO[bytes]]
