@@ -206,9 +206,9 @@ def build_backends(
     return backends
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog=f"python -m {PACKAGE}.serve",
+        prog=prog or f"python -m {PACKAGE}.serve",
         description="NDJSON stdio decision server for Prometheus's pillar shadow seam.",
     )
     parser.add_argument(

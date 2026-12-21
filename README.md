@@ -22,16 +22,23 @@ It speaks Prometheus's `hooks/1.0` decision shape (`docs/contracts/hooks.md`, se
 
 ## Quickstart: Serving as a Prometheus Pillar (NDJSON)
 
-Run `serve` pointed at a local loopback `/v1/systemone` model server (such as `serve_oara_instinct.py` from Hugging Face or local vLLM):
+Install the zero-dependency core package (once published on PyPI as `oara-instinct`, or from a local checkout):
 
 ```bash
-uv sync --group dev
-uv run python -m instinct.serve \
+# Once published on PyPI:
+pip install oara-instinct
+oara-instinct serve \
+  --endpoint http://127.0.0.1:8097/v1/systemone \
+  --model OAraLabs/OAra-Instinct-1.7B
+
+# Or from a local checkout:
+uv sync
+uv run oara-instinct serve \
   --endpoint http://127.0.0.1:8097/v1/systemone \
   --model OAraLabs/OAra-Instinct-1.7B
 ```
 
-`serve` speaks Prometheus's line-delimited JSON (`hooks/1.0`) protocol over `stdin`/`stdout`, emits a fail-closed `hello` handshake (advertising `"network": "loopback-only"` only when every backend is pinned to loopback), and handles `skill_surface`, `tool_surface`, `pre_tool_guard`, and `route` hooks.
+`oara-instinct serve` (also runnable as `python -m instinct.serve`) speaks Prometheus's line-delimited JSON (`hooks/1.0`) protocol over `stdin`/`stdout`, emits a fail-closed `hello` handshake (advertising `"network": "loopback-only"` only when every backend is pinned to loopback), and handles `skill_surface`, `tool_surface`, `pre_tool_guard`, and `route` hooks. Point it at a local loopback `/v1/systemone` model server (such as `serve_oara_instinct.py` from Hugging Face or local vLLM).
 
 ## Privacy & Repository Guards
 
@@ -52,6 +59,7 @@ git config core.hooksPath scripts/hooks
 | `src/*/types.py` | Decision interface: `DecisionRequest`, `Option`, `Answer`, `Decision`, `ModelId`, `ABSTAIN` |
 | `src/*/backend.py` | Adapter seam: `Backend` Protocol |
 | `src/*/engine.py` | Additive cascade, shadow runs, option validation, per-call latency, content-free recorders |
+| `src/*/cli.py` | Console entrypoint (`oara-instinct serve`, `--version`) |
 | `src/*/serve.py` | Loopback-only NDJSON `hooks/1.0` pillar server for Prometheus |
 | `src/*/nemotron/` | Loopback `/v1/systemone` HTTP client (`client.py`) and `pre_tool_guard` / `skill_surface` / `tool_surface` / `route` backends (`backends.py`) |
 | `src/*/rules.py` | Deterministic `rules` backend (`NamedOption`, `DescriptionOverlap`) |

@@ -8,28 +8,40 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 from instinct._name import PACKAGE
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _pyproject() -> dict[str, Any]:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
 def _project_name() -> str:
-    return str(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["name"])
+    return str(_pyproject()["project"]["name"])
 
 
-def test_runtime_name_is_the_project_name() -> None:
-    assert _project_name().replace("-", "_") == PACKAGE
+def test_runtime_name_matches_wheel_package_and_console_script() -> None:
+    cfg = _pyproject()
+    wheel_pkgs = cfg["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
+    assert wheel_pkgs == [f"src/{PACKAGE}"]
+    scripts = cfg["project"]["scripts"]
+    assert scripts[_project_name()] == f"{PACKAGE}.cli:main"
 
 
-def test_src_never_spells_the_package_name() -> None:
-    word = re.compile(re.escape(_project_name()), re.IGNORECASE)
+def test_src_never_spells_the_package_or_distribution_name() -> None:
+    patterns = [
+        re.compile(re.escape(PACKAGE), re.IGNORECASE),
+        re.compile(re.escape(_project_name()), re.IGNORECASE),
+    ]
     offenders = [
         str(path.relative_to(ROOT))
         for path in (ROOT / "src").rglob("*")
         if path.is_file()
         and path.suffix in {".py", ".pyi", ".toml", ".json", ".md", ".txt"}
-        and word.search(path.read_text(encoding="utf-8"))
+        and any(pat.search(path.read_text(encoding="utf-8")) for pat in patterns)
     ]
     assert offenders == []
 

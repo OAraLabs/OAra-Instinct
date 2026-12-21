@@ -1,8 +1,9 @@
 [project]
-# The package name lives here and nowhere else in src/: the code imports
-# itself relatively and derives every user-visible name from __name__
-# (src/*/_name.py). A rename is `python scripts/rename_package.py <new-name>`.
-name = "instinct"
+# The PyPI distribution name and import package live here and nowhere else in
+# src/: the code imports itself relatively and derives every user-visible name
+# from __name__ and importlib.metadata (src/*/_name.py). A package rename is
+# `python scripts/rename_package.py <new-name>`.
+name = "oara-instinct"
 version = "0.1.0"
 description = "Fast, bounded, local System-1 decisions for the OAra Prometheus daemon. It advises; open Prometheus decides."
 readme = "README.md"
@@ -21,8 +22,13 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 
+[project.scripts]
+oara-instinct = "instinct.cli:main"
+
 [project.urls]
 Homepage = "https://oara.ai"
+Repository = "https://github.com/OAraLabs/OAra-Instinct"
+Issues = "https://github.com/OAraLabs/OAra-Instinct/issues"
 Models = "https://huggingface.co/OAraLabs"
 Organization = "https://github.com/OAraLabs"
 
@@ -53,6 +59,18 @@ dev = [
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/instinct"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/instinct",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "pyproject.toml",
+]
 
 [tool.uv]
 # Prefer uv-managed native interpreters so the venv matches host architecture.
