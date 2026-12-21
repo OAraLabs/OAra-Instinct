@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse any data file (see scripts/check_no_data.py), then any secret or
+# private address (see scripts/check_no_secrets.py). Fails closed: if either
+# checker can't run, the commit doesn't happen.
+# Enable once per clone:  git config core.hooksPath scripts/hooks
+root=$(git rev-parse --show-toplevel) || exit 1
+python3 "$root/scripts/check_no_data.py" || exit 1
+exec python3 "$root/scripts/check_no_secrets.py"

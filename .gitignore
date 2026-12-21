@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Data never enters git: the corpus is real user data (see README, "Privacy").
+# scripts/check_no_data.py refuses these at commit time as well.
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.jsonl
+*.ndjson
+*.npy
+*.npz
+*.onnx
+*.safetensors
+
+# Secrets: the OpenRouter key for the Jev benchmark (WP-3.4b). Never committed.
+# .env* also covers a typo'd name such as ".env," (it happened once).
+.env
+.env*

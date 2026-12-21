@@ -1,0 +1,91 @@
+[project]
+# The package name lives here and nowhere else in src/: the code imports
+# itself relatively and derives every user-visible name from __name__
+# (src/*/_name.py). A rename is `python scripts/rename_package.py <new-name>`.
+name = "instinct"
+version = "0.1.0"
+description = "Fast, bounded, local System-1 decisions for the OAra Prometheus daemon. It advises; open Prometheus decides."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "OAra Labs", email = "support@oara.ai" }]
+requires-python = ">=3.11"
+dependencies = []
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://oara.ai"
+Models = "https://huggingface.co/OAraLabs"
+Organization = "https://github.com/OAraLabs"
+
+[project.optional-dependencies]
+# The embeddings baseline (WP-3.3). The core package has no dependencies.
+embed = [
+    "numpy>=1.26",
+    "onnxruntime>=1.18",
+    "tokenizers>=0.15",
+]
+# The Laya adapter (WP-3.4). transformers supplies only the stock ModernBERT
+# encoder class; none of Laya's own Python is installed or run.
+laya = [
+    "numpy>=1.26",
+    "safetensors>=0.4",
+    "tokenizers>=0.15",
+    "torch>=2.4",
+    "transformers>=5.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.11",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Prefer uv-managed native interpreters so the venv matches host architecture.
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "model: needs the pinned embedding model on disk (skipped otherwise)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.mypy]
+strict = true
+# numpy >= 2.5 ships stubs in 3.12 syntax, so type-check as 3.12. Python 3.11
+# support is proven by running the test suite under 3.11 instead.
+python_version = "3.12"
+files = ["src", "tests", "scripts"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# scripts/goal_goldens.py imports the daemon from a Prometheus checkout.
+module = ["prometheus", "prometheus.*"]
+ignore_missing_imports = true
