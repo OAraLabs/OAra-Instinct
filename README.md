@@ -99,4 +99,4 @@ See [CHANGELOG.md](https://github.com/OAraLabs/OAra-Instinct/blob/main/CHANGELOG
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution details.
+Licensed under the [Apache License, Version 2.0](https://github.com/OAraLabs/OAra-Instinct/blob/main/LICENSE). See [NOTICE](https://github.com/OAraLabs/OAra-Instinct/blob/main/NOTICE) for attribution details.

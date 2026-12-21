@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- **Single-process `--local` pre-`hello` kernel warmup (#5):** `_DualEncoderRuntime.warmup()` runs one tiny dummy forward pass (turn + option shapes) and synchronizes CUDA/MPS inside `LocalSystemOneClient.from_pin()` before `serve_stdio()` emits `hello`. Eliminates cold Metal/CUDA shader compilation stalls on consult #1 (`1.7b` consult #1 drops from `>2.0s` to `~184 ms` on Apple Silicon MPS) while keeping the `hello` payload unchanged.
+
 ## 0.2.0
 
 First PyPI release of `oara-instinct` (Apache-2.0, zero-dependency core).
