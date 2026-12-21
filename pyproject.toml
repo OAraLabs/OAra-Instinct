@@ -4,7 +4,7 @@
 # from __name__ and importlib.metadata (src/*/_name.py). A package rename is
 # `python scripts/rename_package.py <new-name>`.
 name = "oara-instinct"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast, bounded, local System-1 decisions for the OAra Prometheus daemon. It advises; open Prometheus decides."
 readme = "README.md"
 license = "Apache-2.0"
