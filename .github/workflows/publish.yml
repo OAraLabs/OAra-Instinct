@@ -31,6 +31,7 @@ jobs:
       contents: read
     env:
       UV_PYTHON_DOWNLOADS: never
+      UV_PYTHON_PREFERENCE: only-system
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Python 3.12
@@ -73,7 +74,7 @@ jobs:
           echo "$ver"
           case "$ver" in
             "oara-instinct 0+unknown") echo "unexpected unknown version"; exit 1 ;;
-            "oara-instinct "*) ;;
+            "oara-instinct "?*) ;;
             *) echo "unexpected --version output: $ver"; exit 1 ;;
           esac
           /tmp/distcheck/bin/oara-instinct serve --help
@@ -89,6 +90,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       UV_PYTHON_DOWNLOADS: never
+      UV_PYTHON_PREFERENCE: only-system
     environment:
       name: pypi
     permissions:
