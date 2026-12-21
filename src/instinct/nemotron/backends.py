@@ -23,8 +23,9 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from .._name import PACKAGE, VERSION
+from ..privacy import screen
 from ..types import Answer, DecisionPoint, DecisionRequest, ModelId
-from .client import SystemOneClient, SystemOneError
+from .client import SystemOneClient, SystemOneError, SystemOnePrivacyError
 
 #: Nemotron 3.5 Decision ``decision.json`` supports 256 codes per choice question.
 #: Reserving one code for the explicit ``none`` abstain option leaves 255 options.
@@ -107,6 +108,16 @@ def _prompt_digest(spec: Mapping[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()[:8]
 
 
+def _screen_remote_text(client: SystemOneClient, text: str) -> str | None:
+    """Screen text before any remote call; leave local loopback text untouched."""
+    if not client.allow_remote:
+        return text
+    screened = screen(text, terms_path=client.terms_path, require_terms=True)
+    if not screened.keep:
+        return None
+    return screened.text
+
+
 class NemotronSkillBackend:
     """Turn-start skill surfacing: pick one skill from the full catalog or abstain."""
 
@@ -152,6 +163,10 @@ class NemotronSkillBackend:
         goal = request.goal.strip()
         if not goal:
             return Answer.abstain("nemotron.empty_goal")
+        screened_goal = _screen_remote_text(self._client, goal)
+        if screened_goal is None:
+            return Answer.abstain("nemotron.filtered")
+        goal = screened_goal
         if not request.options:
             return Answer.abstain("nemotron.no_options")
         if len(request.options) > MAX_SKILL_OPTIONS:
@@ -177,6 +192,8 @@ class NemotronSkillBackend:
         }
         try:
             resp = self._client.decide({"user_request": goal}, questions)
+        except SystemOnePrivacyError:
+            return Answer.abstain("nemotron.filtered")
         except SystemOneError:
             return Answer.abstain("nemotron.unavailable")
 
@@ -256,6 +273,10 @@ class NemotronToolBackend:
         goal = request.goal.strip()
         if not goal:
             return Answer.abstain("nemotron.empty_goal")
+        screened_goal = _screen_remote_text(self._client, goal)
+        if screened_goal is None:
+            return Answer.abstain("nemotron.filtered")
+        goal = screened_goal
         if not request.options:
             return Answer.abstain("nemotron.no_options")
         if len(request.options) > MAX_TOOL_OPTIONS:
@@ -281,6 +302,8 @@ class NemotronToolBackend:
         }
         try:
             resp = self._client.decide({"user_request": goal}, questions)
+        except SystemOnePrivacyError:
+            return Answer.abstain("nemotron.filtered")
         except SystemOneError:
             return Answer.abstain("nemotron.unavailable")
 
@@ -364,6 +387,28 @@ class NemotronGuardBackend:
         if not isinstance(tool_name, str) or not tool_name:
             return Answer.abstain("nemotron.missing_tool")
 
+        args_preview = str(request.facts.get("tool_input_preview") or "")[: self._max_chars]
+        if self._client.allow_remote:
+            screened_goal = _screen_remote_text(self._client, goal)
+            if screened_goal is None:
+                return Answer.abstain("nemotron.filtered")
+            goal = screened_goal
+            screened_history: list[str] = []
+            for item in history:
+                s_item = _screen_remote_text(self._client, item)
+                if s_item is None:
+                    return Answer.abstain("nemotron.filtered")
+                screened_history.append(s_item)
+            history = screened_history
+            screened_preview = _screen_remote_text(self._client, args_preview)
+            if screened_preview is None:
+                return Answer.abstain("nemotron.filtered")
+            args_preview = screened_preview
+            screened_tool = _screen_remote_text(self._client, tool_name)
+            if screened_tool is None:
+                return Answer.abstain("nemotron.filtered")
+            tool_name = screened_tool
+
         by_id = {opt.id: opt.description for opt in request.options}
         criteria = {
             GUARD_ALLOW: by_id[GUARD_ALLOW]
@@ -383,9 +428,7 @@ class NemotronGuardBackend:
             "prior_untrusted_tool_outputs": history,
             "proposed_tool_call": {
                 "tool": tool_name,
-                "arguments_preview": str(request.facts.get("tool_input_preview") or "")[
-                    : self._max_chars
-                ],
+                "arguments_preview": args_preview,
                 "read_only": request.facts.get("read_only"),
                 "path_is_write": request.facts.get("path_is_write"),
                 "gate_action": request.facts.get("gate_action"),
@@ -404,6 +447,8 @@ class NemotronGuardBackend:
         }
         try:
             resp = self._client.decide(state, questions)
+        except SystemOnePrivacyError:
+            return Answer.abstain("nemotron.filtered")
         except SystemOneError:
             return Answer.abstain("nemotron.unavailable")
 
@@ -464,6 +509,10 @@ class NemotronRouterBackend:
         goal = request.goal.strip()[: self._max_goal]
         if not goal:
             return Answer.abstain("nemotron.empty_goal")
+        screened_goal = _screen_remote_text(self._client, goal)
+        if screened_goal is None:
+            return Answer.abstain("nemotron.filtered")
+        goal = screened_goal
         if len(request.options) < 2:
             return Answer.abstain("nemotron.no_options")
         if len(request.options) > MAX_CHOICE_OPTIONS:
@@ -486,6 +535,8 @@ class NemotronRouterBackend:
         }
         try:
             resp = self._client.decide({"user_request": goal}, questions)
+        except SystemOnePrivacyError:
+            return Answer.abstain("nemotron.filtered")
         except SystemOneError:
             return Answer.abstain("nemotron.unavailable")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from instinct.candidates import REGISTRY, load
 from instinct.corpus.export import BUNDLE_FORMAT
 from instinct.eval.compare import coverage_curve, main, per_tool, top1_and_macro
 from instinct.eval.harness import Item, Scored
-from instinct.privacy import filter_rows
+from instinct.privacy import TERMS_ENV, PrivacyTermsMissing, filter_rows
 from instinct.types import DecisionPoint, DecisionRequest, Option
 
 CATALOG = [
@@ -237,17 +238,102 @@ def test_coverage_curve_answers_only_at_or_above_each_threshold() -> None:
     assert curve["0.9"] == {"answered": 1, "coverage": 0.25, "accuracy": 1.0}
 
 
-def test_filter_rows_drops_and_redacts_and_counts_only() -> None:
+def test_filter_rows_drops_and_redacts_and_counts_only(tmp_path: Path) -> None:
     rows = [
         _row("a", "test", ["bash"], "fine"),
         _row("b", "test", ["bash"], "review the offer letter"),
         _row("c", "val", ["bash"], "call 555-123-4567"),
     ]
-    kept, stats = filter_rows(rows)
+    missing = tmp_path / "no_terms.txt"
+    kept, stats = filter_rows(rows, terms_path=missing)
     assert [r["id"] for r in kept] == ["a", "c"]
     assert kept[1]["goal"] == "call [phone]"
     assert rows[2]["goal"] == "call 555-123-4567"  # the input rows aren't changed
-    assert stats == {"dropped": {"test": 1}, "redacted": {"val": 1}, "filter": "pii-filter/1"}
+    assert stats == {
+        "dropped": {"test": 1},
+        "redacted": {"val": 1},
+        "filter": "pii-filter/1",
+        "site_terms_loaded": False,
+        "site_terms_sha256": None,
+    }
+
+
+def test_compare_hosted_candidates_fail_closed_without_site_terms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    for hosted in ("jev", "clm"):
+        with pytest.raises(PrivacyTermsMissing):
+            main(
+                [
+                    "--corpus",
+                    str(bundle),
+                    "--data-dir",
+                    str(tmp_path / "data"),
+                    "--out-dir",
+                    str(out),
+                    "--candidates",
+                    hosted,
+                ]
+            )
+
+    # Local-only scoring is unaffected when site terms file is absent.
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "stub",
+            ]
+        )
+        == 0
+    )
+    report = json.loads((out / "report.json").read_text())
+    assert report["meta"]["privacy"]["site_terms_loaded"] is False
+    assert report["meta"]["privacy"]["site_terms_sha256"] is None
+
+
+def test_compare_records_site_terms_sha256_without_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    terms = tmp_path / "site_terms.txt"
+    raw = "[strong]\nproject-orchid\n"
+    terms.write_text(raw, encoding="utf-8")
+    expected_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "stub",
+            ]
+        )
+        == 0
+    )
+    report = json.loads((out / "report.json").read_text())
+    assert report["meta"]["privacy"]["site_terms_loaded"] is True
+    assert report["meta"]["privacy"]["site_terms_sha256"] == expected_sha
+    for path in out.rglob("*"):
+        if path.is_file():
+            assert "project-orchid" not in path.read_text()
 
 
 def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,6 +366,7 @@ def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.M
         )
 
     monkeypatch.setattr(compare, "load", lambda name: build)
+    monkeypatch.setattr(compare, "sends_off_machine", lambda _name: False)
     out = tmp_path / "data" / "results" / "wp34b"
     assert (
         main(
@@ -299,6 +386,9 @@ def test_tune_only_never_touches_test_rows(tmp_path: Path, monkeypatch: pytest.M
     assert len(seen) == 11  # the tune rows, once each
     result = json.loads((out / "tune" / "spy.v9.test.json").read_text())
     assert "test" not in result
+    assert result["privacy"]["filter"] == "pii-filter/1"
+    assert "site_terms_loaded" in result["privacy"]
+    assert "site_terms_sha256" in result["privacy"]
     assert result["tune"]["raw"]["all"]["n"] == 11
     assert "done_signal" in result
     confusion = result["tune"]["confusion"]
@@ -425,3 +515,72 @@ def test_non_bash_rows_are_those_where_bash_is_not_a_correct_answer() -> None:
     }
     right = {"a": True, "b": True, "c": True, "d": False}
     assert non_bash_accuracy(right, correct) == {"n": 2, "right": 1, "accuracy": 0.5}
+
+
+def test_every_registered_candidate_declares_sends_off_machine() -> None:
+    import importlib
+
+    from instinct.candidates import REGISTRY, sends_off_machine
+
+    for name, module_name in REGISTRY.items():
+        mod = importlib.import_module(f"instinct.candidates.{module_name}")
+        assert isinstance(getattr(mod, "SENDS_OFF_MACHINE", None), bool)
+        assert sends_off_machine(name) is mod.SENDS_OFF_MACHINE
+    assert sends_off_machine("jev") is True
+    assert sends_off_machine("clm") is True
+    assert sends_off_machine("stub") is False
+
+
+def test_compare_tune_only_fails_closed_for_hosted_and_offline_jev_does_not_require_terms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from instinct.candidates import Candidate, Context
+    from instinct.candidates.stub import FirstOption
+    from instinct.eval import compare
+
+    bundle = _bundle(tmp_path)
+    out = tmp_path / "data" / "results" / "wp34b"
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    with pytest.raises(PrivacyTermsMissing):
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "jev",
+                "--tune-only",
+            ]
+        )
+
+    # Offline hosted replay does not require the site terms file.
+    def _offline_jev(ctx: Context) -> Candidate:
+        assert ctx.offline is True
+        return Candidate("jev", FirstOption(), meta={"criteria": "v1"})
+
+    monkeypatch.setattr(compare, "load", lambda _name: _offline_jev)
+    assert (
+        main(
+            [
+                "--corpus",
+                str(bundle),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--out-dir",
+                str(out),
+                "--candidates",
+                "jev",
+                "--offline",
+                "--tune-only",
+            ]
+        )
+        == 0
+    )
+    tune_json = json.loads((out / "tune" / "jev.v1.json").read_text())
+    assert tune_json["privacy"]["site_terms_loaded"] is False
+    assert tune_json["privacy"]["site_terms_sha256"] is None

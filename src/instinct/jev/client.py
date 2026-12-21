@@ -61,6 +61,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from ..privacy import require_site_terms
+
 DECISIONS_URL: Final = "https://openrouter.ai/api/alpha/decisions"
 PINNED_MODEL: Final = "typesafe/jev-1.13"
 PROVIDER: Final[dict[str, Any]] = {
@@ -222,6 +224,7 @@ class JevClient:
         sleep: Callable[[float], None] = time.sleep,
         timeout: float = 60.0,
         backoff_s: float = 2.0,
+        terms_path: Path | None = None,
     ) -> None:
         if model != PINNED_MODEL:
             raise ValueError(f"only the pinned {PINNED_MODEL}, not {model!r}")
@@ -230,6 +233,7 @@ class JevClient:
                 f"the Jev cache must live under a gitignored data/ directory, not {cache_dir}"
             )
         self._key = api_key
+        self._terms_path = terms_path
         self._cache_dir = Path(cache_dir)
         self._transport = transport
         self._cap = float(spend_cap_usd)
@@ -386,6 +390,7 @@ class JevClient:
     def _post(self, payload: Mapping[str, Any]) -> tuple[Mapping[str, Any], float]:
         """One request, with retries. Returns the response and its latency."""
         assert self._key is not None
+        require_site_terms(self._terms_path)
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         last = ""
         fallback_tried = False

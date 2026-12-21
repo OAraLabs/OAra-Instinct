@@ -331,8 +331,11 @@ later, from the ladder.
 - The corpus lives only in `data/` on local developer machines. Rows never go
   in git or PRs; they leave the machine only after `pii-filter/1`, only with
   the owner's explicit approval, and only with `data_collection: deny`, as in
-  the hosted evaluations in `docs/results/`. Optional site-specific filter
-  terms load from the gitignored `data/privacy_terms.txt` when present.
+  the hosted evaluations in `docs/results/`. Site-specific filter terms are
+  resolved from `INSTINCT_PRIVACY_TERMS` if set, else `<repo_root>/data/privacy_terms.txt`
+  (independent of working directory); off-machine paths fail closed if the
+  file is missing, and result metadata records `site_terms_loaded` plus the
+  file's SHA-256 (never its contents).
 - Only aggregate counts and redacted examples are ever printed.
 - `.gitignore` ignores `data/` and data extensions. `scripts/check_no_data.py`,
   run by `scripts/hooks/pre-commit`, refuses any staged file that is under

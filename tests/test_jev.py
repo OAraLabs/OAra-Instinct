@@ -24,7 +24,17 @@ from instinct.jev.client import (
     SpendCapReached,
     load_api_key,
 )
+from instinct.privacy import TERMS_ENV, PrivacyTermsMissing
 from instinct.types import CallFact, DecisionPoint, DecisionRequest, Option
+
+
+@pytest.fixture(autouse=True)
+def _default_site_terms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    terms = tmp_path / "site_terms.txt"
+    terms.write_text("[strong]\nproject-falcon\n", encoding="utf-8")
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+    return terms
+
 
 KEY = "sk-or-v1-test-not-a-real-key"
 SERVED = "typesafe/jev-1.13-20260917"
@@ -504,3 +514,57 @@ def test_an_account_privacy_refusal_is_not_the_data_policy_fallback(tmp_path: Pa
         client.decide("c", INPUT)
     assert len(transport.sent) == 1
     assert not client.data_collection_fallback
+
+
+def test_jev_refuses_hosted_send_when_site_terms_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from instinct.jev.backend import JevBackend
+
+    monkeypatch.setenv(TERMS_ENV, str(tmp_path / "does_not_exist.txt"))
+    transport = FakeTransport([(200, _jev())])
+    client = _client(tmp_path, transport)
+
+    with pytest.raises(PrivacyTermsMissing):
+        client.decide("c", INPUT)
+    assert transport.sent == []
+
+    backend = JevBackend(client, _criteria())
+    with pytest.raises(PrivacyTermsMissing):
+        backend.answer(_request("run the tests"))
+    with pytest.raises(PrivacyTermsMissing):
+        backend.prefetch([_request("run the tests")])
+    assert transport.sent == []
+
+
+def test_jev_candidate_records_site_terms_sha256_and_fails_closed_when_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from instinct.candidates.base import Context
+    from instinct.candidates.jev import build
+
+    ctx_live = Context(
+        train=[],
+        tune=[],
+        test=[],
+        catalog=[],
+        data_dir=tmp_path / "data",
+        offline=False,
+        settings={},
+        log=lambda _m: None,
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    terms = tmp_path / "present_terms.txt"
+    raw = "[strong]\nproject-cedar\n"
+    terms.write_text(raw, encoding="utf-8")
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+    cand = build(ctx_live)
+    assert cand.meta["site_terms_loaded"] is True
+    assert cand.meta["site_terms_sha256"] == hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    assert "project-cedar" not in str(cand.meta)
+
+    monkeypatch.setenv(TERMS_ENV, str(tmp_path / "missing.txt"))
+    with pytest.raises(PrivacyTermsMissing):
+        build(ctx_live)

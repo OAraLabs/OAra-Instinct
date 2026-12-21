@@ -17,6 +17,16 @@ from instinct.candidates.clm import (
     to_text,
 )
 from instinct.jev.client import JevNotCached
+from instinct.privacy import TERMS_ENV, PrivacyTermsMissing
+
+
+@pytest.fixture(autouse=True)
+def _default_site_terms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    terms = tmp_path / "site_terms.txt"
+    terms.write_text("[strong]\nproject-falcon\n", encoding="utf-8")
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+    return terms
+
 
 STATE = {"round": 2, "earlier_calls": ["bash ok exit=0 short result"], "request": "run the tests"}
 QUESTIONS: dict[str, dict[str, Any]] = {
@@ -144,3 +154,63 @@ def test_the_jev_backend_runs_over_the_clm_client(tmp_path: Path) -> None:
     assert (answer.choice, answer.confidence) == ("tool:read_file", 0.4)
     assert backend.model.name.endswith(".clm")
     assert backend.done_score(request) == pytest.approx(0.2)
+
+
+def test_clm_online_requires_site_terms_while_offline_cache_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing_terms.txt"
+    monkeypatch.setenv(TERMS_ENV, str(missing))
+
+    with pytest.raises(PrivacyTermsMissing):
+        ClmClient(
+            "http://127.0.0.1:8700", tmp_path / "data" / "clm", _no_trim, transport=FakeServe()
+        )
+
+    # Offline cache-only client succeeds without site terms.
+    offline = ClmClient(None, tmp_path / "data" / "clm", _no_trim)
+    assert offline.site_terms_loaded is False
+    assert offline.site_terms_sha256 is None
+
+
+def test_clm_refuses_send_if_terms_deleted_after_init_and_build_checks_terms_before_trimmer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from instinct.candidates import clm
+    from instinct.candidates.base import Context
+
+    terms = tmp_path / "ephemeral_terms.txt"
+    terms.write_text("[strong]\nproject-maple\n", encoding="utf-8")
+    monkeypatch.setenv(TERMS_ENV, str(terms))
+
+    serve = FakeServe()
+    client = ClmClient(
+        "http://127.0.0.1:8700", tmp_path / "data" / "clm", _no_trim, transport=serve
+    )
+    terms.unlink()
+    with pytest.raises(PrivacyTermsMissing):
+        client.decide("v1.x", PAYLOAD)
+    assert serve.sent == []
+
+    # build() fails closed before calling qwen_trimmer (no outbound tokenizer fetch).
+    trimmer_called = False
+
+    def _boom(_models_dir: Path) -> Any:
+        nonlocal trimmer_called
+        trimmer_called = True
+        raise AssertionError("qwen_trimmer should not run before require_site_terms")
+
+    monkeypatch.setattr(clm, "qwen_trimmer", _boom)
+    ctx = Context(
+        train=[],
+        tune=[],
+        test=[],
+        catalog=[],
+        data_dir=tmp_path / "data",
+        offline=False,
+        settings={},
+        log=lambda _m: None,
+    )
+    with pytest.raises(PrivacyTermsMissing):
+        clm.build(ctx)
+    assert trimmer_called is False
